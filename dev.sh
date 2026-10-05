@@ -394,6 +394,151 @@ step_flash_uinspesp32() {
     || die "flash failed"
 }
 
+# ------------------------------------------------------ the firmware bundle --
+#
+# EVERYTHING A MACHINE WITH NOTHING INSTALLED NEEDS TO FLASH A BOARD.
+#
+# There was a bundle in export_v2/fw_uInspESP32/ and it was made by hand, so it
+# was five weeks stale by the time anyone looked: FLASH.md claimed git 4d77f37f
+# while the firmware had moved on four times. A document that states a version
+# and is maintained separately from the thing it describes states the wrong
+# version eventually -- so this writes it, from the build it just made.
+#
+# esptool.exe rides along, which is the whole point: the target is a production
+# PC, "pip install esptool" needs Python and a network, and neither is a thing
+# to need at 2am. 6.8 MB of the official v4.8.1 Windows build, which is the
+# smallest release Espressif ships a binary for AND the last line that keeps
+# the `write_flash` spelling -- v5 renamed every command.
+#
+# GPL-2.0, so its LICENSE travels with it and FLASH.md names the exact upstream
+# release the binary came from.
+#
+# NOT in the app package. It is a separate zip beside the updates: a flasher is
+# not part of running the machine, and 7 MB on every app update to carry a tool
+# used once per board is the wrong trade.
+step_fw_bundle() {
+  [[ -x "$PIO" ]] || die "platformio not found at $PIO"
+  local vend="export_v2/_vendor/esptool-v4.8.1"
+  local exe="$vend/esptool.exe"
+  if [[ ! -x "$exe" ]]; then
+    say "fetching esptool v4.8.1 (once; cached in $vend)"
+    mkdir -p "$vend"
+    local tmp; tmp="$(mktemp -d)"
+    curl -sL -m 300 -o "$tmp/e.zip" \
+      "https://github.com/espressif/esptool/releases/download/v4.8.1/esptool-v4.8.1-win64.zip" \
+      || die "could not download esptool"
+    python -c "
+import zipfile,sys,os
+z=zipfile.ZipFile(sys.argv[1])
+for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
+    open(os.path.join(sys.argv[2],os.path.basename(n)),'wb').write(z.read(n))
+" "$tmp/e.zip" "$vend" || die "could not extract esptool"
+    chmod +x "$exe"; rm -rf "$tmp"
+  fi
+
+  ( cd "$ESP32_DIR" && "$PIO" run -e "$ESP32_ENV" ) || die "firmware build failed"
+
+  local b="$ESP32_DIR/.pio/build/$ESP32_ENV"
+  local out="export_v2/fw_uInspESP32"
+  rm -rf "$out"; mkdir -p "$out"
+  cp "$b/partitions.bin" "$b/firmware.bin" "$out/" || die "build outputs missing"
+
+  # THE BOOTLOADER IS PICKED BY THE FLASH SETTINGS, so it is read from them.
+  #
+  # Arduino-ESP32 does not build one: it ships a prebuilt per flash mode and
+  # speed (bootloader_qio_80m.bin and friends) and the upload step chooses by
+  # name. Hardcoding that name here would be another constant that drifts away
+  # from the config it describes -- change f_flash in platformio.ini and the
+  # bundle would carry a bootloader for the old speed, which is a boot loop on
+  # a machine nobody can see.
+  local fmode ffreq
+  fmode="$(sed -n 's/^[[:space:]]*board_build.flash_mode[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' "$ESP32_DIR/platformio.ini" | head -1)"
+  ffreq="$(sed -n 's/^[[:space:]]*board_build.f_flash[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$ESP32_DIR/platformio.ini" | head -1)"
+  [[ -n "$fmode" ]] || fmode=dio
+  [[ -n "$ffreq" ]] || ffreq=40000000
+  local fmhz=$(( ffreq / 1000000 ))
+  local blname="bootloader_${fmode}_${fmhz}m.bin"
+  local bl; bl="$(find "$HOME/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin"                    -name "$blname" 2>/dev/null | head -1)"
+  [[ -f "$bl" ]] || die "no $blname in the framework -- flash_mode/f_flash in platformio.ini?"
+  cp "$bl" "$out/bootloader.bin"
+  say "  bootloader: $blname (from platformio.ini: $fmode @ ${fmhz}MHz)"
+
+  # boot_app0 lives in the framework too, and is the same for every variant.
+  local ba; ba="$(find "$HOME/.platformio/packages/framework-arduinoespressif32" -name boot_app0.bin 2>/dev/null | head -1)"
+  [[ -f "$ba" ]] || die "boot_app0.bin not found in the platformio packages"
+  cp "$ba" "$out/boot_app0.bin"
+
+  # One file at 0x0. The offsets are the partition layout's, not a guess: they
+  # are what `pio run -t upload` uses, and merge_bin is the same tool.
+  "$exe" --chip esp32 merge_bin -o "$out/merged_flash.bin" \
+    0x1000 "$out/bootloader.bin" 0x8000 "$out/partitions.bin" \
+    0xe000 "$out/boot_app0.bin" 0x10000 "$out/firmware.bin" \
+    >/dev/null || die "merge_bin failed"
+
+  cp "$vend/esptool.exe" "$vend/LICENSE" "$out/" || die "esptool copy failed"
+
+  local sha dirty built
+  sha="$(git rev-parse --short=12 HEAD)"
+  dirty=""
+  git diff --quiet -- "$ESP32_DIR" || dirty="-dirty"
+  built="$(date '+%Y-%m-%d %H:%M:%S')"
+
+  # flash.bat: find the one CP210x, or name the port. Refuses on ambiguity --
+  # flashing the wrong board is not undoable from a .bat file.
+  cat > "$out/flash.bat" <<'BAT'
+@echo off
+setlocal
+cd /d "%~dp0"
+echo.
+echo  uInspESP32 flash -- close the app FIRST, the core holds the serial port.
+echo.
+set PORT=%1
+if "%PORT%"=="" (
+  for /f "tokens=*" %%P in ('powershell -NoProfile -Command ^
+    "(Get-CimInstance Win32_PnPEntity ^| Where-Object { $_.Name -match 'COM\d+' } ^| ForEach-Object { if ($_.Name -match '\((COM\d+)\)') { $Matches[1] } }) -join ' '"') do set PORT=%%P
+)
+if "%PORT%"=="" ( echo  No serial port found. Plug the board in. & pause & exit /b 1 )
+echo %PORT%| findstr /c:" " >nul && (
+  echo  Several ports found: %PORT%
+  echo  Name one:   flash.bat COM3
+  pause & exit /b 1
+)
+echo  Port: %PORT%
+esptool.exe --chip esp32 --port %PORT% --baud 921600 write_flash 0x0 merged_flash.bin
+if errorlevel 1 ( echo. & echo  FLASH FAILED -- is the app still running? & pause & exit /b 1 )
+echo.
+echo  Done. Check the version in the uInsp panel; re-push the machine config if
+echo  it came back on compiled defaults (see FLASH.md).
+pause
+BAT
+  unix2dos -q "$out/flash.bat" 2>/dev/null || true
+
+  sed -e "s/@SHA@/$sha$dirty/" -e "s/@BUILT@/$built/" \
+      "$ESP32_DIR/tools/FLASH.md.in" > "$out/FLASH.md" \
+    || die "FLASH.md template missing ($ESP32_DIR/tools/FLASH.md.in)"
+
+  local dst="InspectionCore/Core0_1/data/sync/DEV/X2Updates"
+  local zip="$dst/fw_uInspESP32_$sha$dirty.zip"
+  rm -f "$zip"
+  # Absolute, and resolved HERE: the zip is written from inside export_v2, where
+  # this relative path means nothing -- it resolved against the shell's install
+  # directory and failed with EACCES, which reads like a permissions problem and
+  # is not one.
+  local zipabs; zipabs="$(pwd)/$zip"
+  ( cd export_v2 && python -c "
+import zipfile,os,sys
+z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)
+for root,_,fs in os.walk('fw_uInspESP32'):
+    for f in fs: z.write(os.path.join(root,f))
+z.close()
+" "$zipabs" ) || die "zip failed"
+
+  ok "firmware bundle: $zip"
+  say "  git $sha$dirty, built $built"
+  say "  $(du -h "$zip" | cut -f1) -- esptool.exe included, no Python needed on the target"
+  warn "this is NOT in the app package; copy it to the machine that needs it"
+}
+
 # --------------------------------------------------------- the dev server --
 #
 # The launcher already knows how to do this: INSP_UI_DEV_URL points the Electron
@@ -677,6 +822,7 @@ case "$CMD" in
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.
   flash_uinspesp32) timed "uInspESP32 flash" "35s" step_flash_uinspesp32 "${1:-}" ;;
+  fw_bundle) timed "firmware bundle" "40s" step_fw_bundle ;;
   esp32)    die "renamed: ./dev.sh flash_uinspesp32 [COM3]" ;;
   up)       step_up ;;
   up_dev_server|updev)   step_up_dev_server ;;
