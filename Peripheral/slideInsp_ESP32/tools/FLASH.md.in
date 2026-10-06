@@ -1,0 +1,57 @@
+# SLID 韌體 — 免編譯、免 Python 燒錄
+
+    git @SHA@
+    built @BUILT@
+
+這兩行是**建置時寫進來的**,不是手維護的。上一版 FLASH.md 是手寫的,五週後
+它說的 commit 和包裡的韌體已經差了四個版本 —— 會過期的文件不能拿來對版本。
+
+燒進去之後 `get_version` 會原封不動回這一行,對得起來就是這包。
+`-dirty` 代表編譯當下 `Peripheral/SLID/` 有未提交的改動,那個 image
+**不等於**它報出來的 commit。
+
+## 燒錄:雙擊 flash.bat
+
+目標機**什麼都不用裝**。`esptool.exe` 就在這個資料夾裡。
+
+    flash.bat            自動找唯一的 CP210x
+    flash.bat COM3       有多個序列埠時指定一個
+
+找到多個埠時它會拒絕並要你指名 —— 燒錯板子從 .bat 救不回來。
+
+## 或手動
+
+    esptool.exe --chip esp32 --port COM3 --baud 921600 write_flash 0x0 merged_flash.bin
+
+`merged_flash.bin` 已經把 bootloader / partitions / boot_app0 / firmware
+合在正確的 offset 上,燒 0x0 一次到位。不用按 BOOT 鍵。
+
+## 三個一定會踩到的坑
+
+1. **先把 app 完全關掉。** core 就算收到 DISCONNECT 也不放掉序列埠,埠被佔住
+   就燒不進去。`uinsp_panel.py` 同理,不能和 core 同開。
+2. **燒完裝置可能是 latch 住的**,心跳救不回來。拔插電,或送一次 `{"type":"RESET"}`。
+3. **燒完設定可能退回編譯預設**,而且 ack 一切正常、不會報錯。
+   `merged_flash.bin` 沒有覆蓋 NVS 區,所以設定原則上留著 —— 但韌體的設定
+   結構版本變動時會退回預設,這是兩件不同的事。**一定要驗過**。
+
+## 燒完第一件事
+
+開 周邊面板看三個東西:
+
+* **韌體版本** 要等於上面那行 git。對不上就是沒燒進去,不要往下猜。
+* **設定來自 NVS / 設定非 NVS(編譯預設值)** —— 顯示「編譯預設值」就是踩到坑 3,
+  要重推設定。顯示「NVS 設定讀不懂」代表 flash 裡有別的東西留下的設定,
+  先 `esptool.exe --chip esp32 --port COM3 erase_flash` 再重燒。
+* **分選出口** —— `cat_ok`/`cat_ng` 沒設定的話,所有判定都會回報 NA,
+  噴嘴永遠不動作,而且不會有任何錯誤訊息。
+
+## 這包裡的 esptool
+
+Espressif 官方 v4.8.1 Windows 版,未經修改,只取了 `esptool.exe`
+(原始發行包還有 espefuse/espsecure 等用不到的工具)。
+
+    https://github.com/espressif/esptool/releases/tag/v4.8.1
+
+GPL-2.0,授權全文在同資料夾的 `LICENSE`。選 v4 而不是最新的 v5,是因為
+v5 把每個指令都改成連字號式(`write_flash` → `write-flash`),上面的指令會失效。

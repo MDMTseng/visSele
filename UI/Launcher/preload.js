@@ -26,6 +26,13 @@ contextBridge.exposeInMainWorld('launcher', {
   // exactly the condition that should leave such a button disabled.
   pickFolder: (options) => ipcRenderer.invoke('launcher:pickFolder', options),
   status: () => ipcRenderer.invoke('launcher:status'),
+  // Tools unpacked from the update folder. Safe to call on a launcher that
+  // predates them: the handler is simply not registered and the invoke
+  // rejects, which the shell treats as "no tools" -- a first page running one
+  // restart ahead of the main process is the normal state right after an
+  // update (see postinstall_launcher).
+  listTools: () => ipcRenderer.invoke('launcher:tools'),
+  runTool: (name) => ipcRenderer.invoke('launcher:runTool', name),
   stopCore: () => ipcRenderer.invoke('launcher:stopCore'),
   // Update, from the application's UI. Installing writes only a new version
   // directory and selecting decides the NEXT start, so neither disturbs the run

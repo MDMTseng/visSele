@@ -496,6 +496,146 @@ class Updater {
   // rollback: roll a machine back and the next scan offers the bad version
   // again, forever. With a pointer, going back is editing one field, and the
   // package is already on disk so nothing is downloaded.
+  // ---- tools -------------------------------------------------------------
+  //
+  // THINGS THE MACHINE SOMETIMES NEEDS AND THE APP NEVER RUNS.
+  //
+  // A firmware flasher is the first: esptool.exe plus the images, 7 MB, used
+  // once per board and never during an inspection. Putting it in the app
+  // package would charge every machine 7 MB on every update to carry something
+  // most of them will never open; leaving it as a zip in the update folder
+  // means somebody has to find it, unzip it somewhere, and remember where.
+  //
+  // So the update folder may carry tools beside the packages, named by a
+  // tools.json that works the way release.json does -- a pointer, so the file
+  // name can change (ours carries a git sha) without the tool's identity
+  // changing with it:
+  //
+  //     { "tools": [ { "name": "uInspESP32-flash",
+  //                    "file": "fw_uInspESP32_236f3808.zip" } ] }
+  //
+  // They land in <appRoot>/tools/<name>/, which is a SIBLING of the version
+  // directories and not inside one. A version directory is replaced wholesale
+  // on update: a tool kept there would be deleted by the next install, or
+  // duplicated once per version, and neither is a thing a tool should do.
+  //
+  // Extracted with the same bsdtar-then-PowerShell path the packages use, so
+  // this adds no dependency to a launcher that deliberately has none.
+  toolsDir() { return path.join(this.cfg.appRoot, 'tools'); }
+
+  scanTools() {
+    const dir = this.cfg.updateSource;
+    if (!dir) return { tools: [], error: null };
+    let raw;
+    try { raw = fs.readFileSync(path.join(dir, 'tools.json'), 'utf8'); }
+    catch (e) { return { tools: [], error: e.code === 'ENOENT' ? null : e.message }; }
+    try {
+      const j = JSON.parse(raw);
+      const list = Array.isArray(j.tools) ? j.tools : [];
+      // Only entries that name both, and only files that are actually there.
+      // A tools.json listing a zip nobody copied is the normal half-synced
+      // state of a folder two machines write to, not an error worth a dialog.
+      return {
+        tools: list.filter((t) => t && typeof t.name === 'string' && typeof t.file === 'string')
+                   .map((t) => ({ ...t, path: path.join(dir, t.file) }))
+                   .filter((t) => { try { return fs.statSync(t.path).isFile(); } catch { return false; } }),
+        error: null,
+      };
+    } catch (e) { return { tools: [], error: `tools.json unreadable: ${e.message}` }; }
+  }
+
+  // Idempotent: a tool is re-extracted only when the file it came from changes.
+  // The stamp records the source name, so a new sha in the file name is a new
+  // tool version and the same name twice is a no-op -- this runs at every
+  // start and must cost nothing on the thousand starts where nothing changed.
+  async installTools(onLog = () => {}) {
+    const { tools, error } = this.scanTools();
+    if (error) onLog(`tools: ${error}`);
+    const out = [];
+    for (const t of tools) {
+      const dest = path.join(this.toolsDir(), t.name);
+      const stamp = path.join(dest, '.from');
+      let have = null;
+      try { have = fs.readFileSync(stamp, 'utf8').trim(); } catch { /* not installed */ }
+      if (have === t.file) { out.push({ name: t.name, changed: false }); continue; }
+      try {
+        fs.rmSync(dest, { recursive: true, force: true });
+        fs.mkdirSync(dest, { recursive: true });
+        await extractZip(t.path, dest);
+        // ONE WRAPPER DIRECTORY IS NORMAL AND IS REMOVED.
+        //
+        // A zip meant to be opened by a person puts its files in a folder so
+        // unpacking it on a desktop does not scatter nine files across it. A
+        // zip meant to be read by this code wants them at the root. Both are
+        // right, so the wrapper is stripped here rather than argued about in
+        // the packaging -- the same thing findRoot does for app packages.
+        const kids = fs.readdirSync(dest, { withFileTypes: true });
+        if (kids.length === 1 && kids[0].isDirectory()) {
+          const inner = path.join(dest, kids[0].name);
+          for (const n of fs.readdirSync(inner)) fs.renameSync(path.join(inner, n), path.join(dest, n));
+          fs.rmdirSync(inner);
+        }
+        fs.writeFileSync(stamp, t.file);
+        onLog(`tool ${t.name} <- ${t.file}`);
+        out.push({ name: t.name, changed: true });
+      } catch (e) {
+        // A tool that will not unpack must not stop the machine starting: it is
+        // not needed to inspect anything, which is the whole reason it is here
+        // rather than in the package.
+        onLog(`tool ${t.name} FAILED: ${e.message}`);
+        out.push({ name: t.name, changed: false, error: e.message });
+      }
+    }
+    return out;
+  }
+
+  // What is unpacked and runnable, read from each tool's own tool.json.
+  //
+  // exec is validated HERE, not at run time, and the rule is containment: a
+  // bare file name that resolves inside the tool's directory. The update
+  // folder is a synced share; a tool.json from it naming an absolute path, or
+  // climbing out with .., would turn "copy a zip into a folder" into running
+  // anything on the machine as the operator. A tool that fails this is listed
+  // with the reason rather than hidden, because a tool that silently does not
+  // appear is indistinguishable from one that was never copied.
+  installedTools() {
+    const root = this.toolsDir();
+    let names = [];
+    try { names = fs.readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => d.name); }
+    catch { return []; }
+    return names.map((name) => {
+      const dir = path.join(root, name);
+      let from = null;
+      try { from = fs.readFileSync(path.join(dir, '.from'), 'utf8').trim(); } catch { /* hand-copied */ }
+      let decl = null, error = null;
+      try { decl = JSON.parse(fs.readFileSync(path.join(dir, 'tool.json'), 'utf8')); }
+      catch (e) { error = e.code === 'ENOENT' ? 'no tool.json -- nothing to run' : `tool.json unreadable: ${e.message}`; }
+      let exec = null;
+      if (decl) {
+        const raw = String(decl.exec || '');
+        const abs = path.resolve(dir, raw);
+        const inside = abs === dir || abs.startsWith(dir + path.sep);
+        if (!raw) error = 'tool.json names no exec';
+        else if (path.isAbsolute(raw) || raw.includes('..') || !inside) error = `exec must stay inside the tool folder: ${raw}`;
+        else if (!fs.existsSync(abs)) error = `exec not found: ${raw}`;
+        else exec = abs;
+      }
+      return {
+        name, dir, from, error, exec,
+        title: (decl && decl.title) || name,
+        note: (decl && decl.note) || '',
+        args: (decl && Array.isArray(decl.args)) ? decl.args.map(String) : [],
+        needsCoreStopped: !!(decl && decl.needs_core_stopped),
+        needsSerialPort: !!(decl && decl.needs_serial_port),
+        // Dotted path into machine_setting.json naming the port this tool's
+        // device is already configured on. The tool knows which setting is
+        // its own; the launcher does not have to know anything about uInsp.
+        portFrom: (decl && typeof decl.port_from === 'string') ? decl.port_from : null,
+        runnable: !!exec && !error,
+      };
+    });
+  }
+
   scanSource() {
     const dir = this.cfg.updateSource;
     if (!dir) return { source: null, packages: [], release: null, error: null };
@@ -513,10 +653,24 @@ class Updater {
     // another model's. A zip is only complete when no .!sync sibling remains.
     const partial = new Set(names.filter((n) => /\.!sync$/i.test(n))
                                  .map((n) => n.replace(/\.!sync$/i, '')));
+    // A TOOL IS NOT AN UPDATE PACKAGE.
+    //
+    // Both are zips in the same folder, and this listed every zip -- so the
+    // firmware bundle appeared in the update table with an Install button
+    // beside it. Pressing that would run an app install against an archive
+    // with no manifest: it fails, but it fails after stopping to ask the
+    // operator whether to restart the machine, over a file that was never an
+    // update.
+    //
+    // tools.json is what distinguishes them, and it is the tool side's own
+    // declaration rather than a guess from the file name -- ours is
+    // fw_uInspESP32_<sha>.zip today and need not be tomorrow.
+    const toolFiles = new Set(this.scanTools().tools.map((t) => t.file));
     const zips = names
       .filter((n) => /\.zip$/i.test(n))
       .filter((n) => !/\.conflict[._]/i.test(n))
-      .filter((n) => !partial.has(n));
+      .filter((n) => !partial.has(n))
+      .filter((n) => !toolFiles.has(n));
 
     let release = null;
     let error = null;

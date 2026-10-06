@@ -5,6 +5,93 @@ const L = window.launcher;
 
 // Text nodes only, everywhere. Core output, error strings and paths chosen by
 // the operator all end up on this page, and none of it is trusted markup.
+// TOOLS, WHEN THERE ARE ANY.
+//
+// Hidden entirely when the list is empty, and silently absent on a launcher
+// whose main process predates the handler -- which is the normal state for one
+// restart after an update, because postinstall replaces shell/ immediately and
+// main.js only takes effect at the next start. A first page that throws because
+// the back half is older is worse than one that shows nothing.
+// Set while a tool is running, so the log lines it produces are mirrored into
+// the busy overlay -- the one place the operator is looking.
+let toolBusy = false;
+
+async function renderTools() {
+  const panel = $('toolsPanel');
+  let r = null;
+  try { r = await L.listTools(); } catch { panel.style.display = 'none'; return; }
+  if (!r || !r.ok || !r.tools || !r.tools.length) { panel.style.display = 'none'; return; }
+  panel.style.display = '';
+  const tb = $('tools').querySelector('tbody');
+  tb.replaceChildren();
+  for (const t of r.tools) {
+    const tr = el('tr');
+    tr.appendChild(el('td', 'ver', t.title));
+    const note = el('td', 'note', t.error || t.note || '');
+    tr.appendChild(note);
+    const act = el('td');
+    if (t.runnable) {
+      // Confirmed, because this stops the core: on a machine mid-shift that is
+      // a production stop, and a button that does it on one click is a button
+      // somebody presses by accident.
+      actionButton(act, '執行', async () => {
+        const stops = t.needsCoreStopped ? String.fromCharCode(10,10) + '這會先停掉檢測核心，期間機器不能檢測。' : '';
+        if (!window.confirm(t.title + stops)) return;
+        // THE OVERLAY MUST SAY WHAT IS HAPPENING.
+        //
+        // The first version showed a spinner and nothing else: esptool writes
+        // its progress to the log pane, which the overlay is covering, so a
+        // 20-second flash was a modal that appeared, span, and vanished with
+        // no way to tell success from failure. The log lines are already
+        // arriving on launcher:log -- mirror the latest into the overlay while
+        // this runs, and release it when it is done.
+        // A REJECTED invoke MUST NOT LOOK LIKE A FINISHED JOB.
+        //
+        // withBusy's finally takes the cover down whatever happens, so an
+        // exception out of runTool -- a refused state, a missing handler on a
+        // main process one restart behind, anything thrown in the port scan --
+        // produced exactly the same thing on screen as a successful flash: a
+        // modal that appeared, span, and vanished. Caught and shown.
+        toolBusy = true;
+        let outcome = null;
+        try {
+        await withBusy(t.title, async () => {
+          const res = await L.runTool(t.name);
+          outcome = res.ok
+            ? ['good', t.title + ' 完成', '韌體已寫入。到 uInsp 面板確認韌體版本。']
+            : ['bad', t.title + ' 失敗', res.error || ''];
+        });
+        } catch (e) {
+          const why = (e && e.message) ? e.message : String(e);
+          outcome = ['bad', t.title + ' 失敗', why];
+          appendLog(t.title + ' 失敗:' + why, 'err');
+        } finally {
+          // Whatever happened. A latched flag would send every later log line
+          // into an overlay that is no longer there.
+          toolBusy = false;
+        }
+        // AFTER the refresh, not before. refresh() ends with hideBanner() when
+        // nothing is wrong with the core -- so a banner raised first was shown
+        // and wiped within the same tick, which looked exactly like the modal
+        // vanishing with no result. That was this bug twice over: the first
+        // time there was no banner at all, the second time there was one and
+        // the refresh I added to the finally erased it.
+        await refresh();
+        if (outcome) {
+          // SCROLLED TO, not just shown. The banner lives at the top of the
+          // page and the tools are near the bottom: pressing a button there and
+          // having the answer appear off-screen is the same as no answer, which
+          // is what "the modal disappears and says nothing" turned out to be.
+          const b = banner(outcome[0], outcome[1], outcome[2]);
+          if (b && b.scrollIntoView) b.scrollIntoView({ block: 'center', behavior: 'smooth' });
+        }
+      });
+    }
+    tr.appendChild(act);
+    tb.appendChild(tr);
+  }
+}
+
 function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -655,6 +742,9 @@ async function refresh() {
   renderUpdates(st);
   renderVersions(st);
   renderSettings(st);
+  // Not awaited: the tool list is the least important thing on this page and
+  // must not delay the state that says whether the machine is running.
+  renderTools();
   if (st.configError) appendLog(st.configError, 'err');
   // A path arrangement that lets one job of the launcher destroy another's data
   // is not a log line. It is the loudest thing on the screen until it is fixed.
@@ -696,6 +786,7 @@ $('btnInstall').onclick = async () => {
 $('btnLogs').onclick = () => L.openFolder('logs');
 
 L.onLog(({ message }) => {
+  if (toolBusy && message) busyStep(String(message).trim().slice(0, 120));
   appendLog(message, 'lnc');
   // The installer's own words, shown where the operator is looking. It also
   // RAISES the cover for an install nobody could wrap -- the one started from

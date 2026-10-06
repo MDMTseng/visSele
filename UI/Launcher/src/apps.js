@@ -70,7 +70,13 @@ class AppStore {
         // while a package is being verified, .replaced while an install swaps
         // a directory. A version name may not start with a dot (enforced in
         // updater.install), so this can never hide a real version.
-        .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+        // `tools` is the launcher's too, and is the one reserved name that is
+        // NOT dot-prefixed -- it is unpacked there so an operator can find a
+        // flasher without being told a hidden path. Listed as a version it
+        // appeared in the version table as "incomplete, missing info.json",
+        // which is a broken install on every machine that has ever unpacked a
+        // tool. See Updater.toolsDir.
+        .filter((d) => d.isDirectory() && !d.name.startsWith('.') && d.name !== 'tools')
         .map((d) => d.name);
     } catch {
       return [];

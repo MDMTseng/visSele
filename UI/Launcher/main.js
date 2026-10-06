@@ -60,8 +60,24 @@ const SHELL_INDEX = path.join(__dirname, 'shell', 'index.html');
 function send(channel, payloadObj) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payloadObj);
 }
+// THE LAUNCHER'S OWN NARRATIVE HAD NO HOME.
+//
+// This only ever went to the renderer, so it lived in a log pane and died with
+// the page. The core's stdout has run-<stamp>.log -- but that file is created
+// when a core STARTS, and the launcher's most interesting moments are the ones
+// where no core is running: a refused update, a tool that failed, --shell. On
+// those runs there was no file at all, and "it just disappeared" was
+// unanswerable by anything except asking the operator to read a pane that had
+// already scrolled.
 function shellLog(message) {
   send('launcher:log', { at: Date.now(), message });
+  try {
+    if (!cfg || !cfg.logDir) return;
+    fs.mkdirSync(cfg.logDir, { recursive: true });
+    fs.appendFileSync(path.join(cfg.logDir, 'launcher.log'),
+                      `${new Date().toISOString()} ${message}
+`);
+  } catch { /* a log that cannot be written must not take the launcher with it */ }
 }
 function isDir(p) {
   try { return fs.statSync(p).isDirectory(); } catch { return false; }
@@ -759,6 +775,97 @@ function registerIpc() {
     }
   });
 
+  // ---- tools ---------------------------------------------------------------
+  //
+  // The launcher runs these because it is the only thing on the machine that
+  // can: the first pitfall of flashing a board is that the CORE HOLDS THE
+  // SERIAL PORT and does not release it on a DISCONNECT, and the launcher owns
+  // the core's lifetime. An operator double-clicking a .bat has to know to
+  // close the app first, and when they do not, the failure reads like a broken
+  // cable.
+  ipcMain.handle('launcher:tools', () => {
+    try { return { ok: true, tools: updater.installedTools(), dir: updater.toolsDir() }; }
+    catch (e) { return { ok: false, error: e.message }; }
+  });
+
+  ipcMain.handle('launcher:runTool', async (_e, name) => {
+    // BEFORE the first thing that can refuse. The first version logged nothing
+    // until after assertShell, so a refusal there left no trace at all and the
+    // launcher log said the operator had never pressed the button.
+    shellLog(`tool ${name}: requested (uiState=${uiState})`);
+    assertShell('running a tool');
+    // By name, from the list THIS process produced. Never a path from the
+    // renderer, the same rule installFromSource follows.
+    const tool = updater.installedTools().find((t) => t.name === name);
+    if (!tool) return { ok: false, error: 'no such tool' };
+    if (!tool.runnable) return { ok: false, error: tool.error || 'not runnable' };
+
+    let args = tool.args;
+    if (tool.needsSerialPort) {
+      // THE MACHINE ALREADY KNOWS WHICH PORT THIS DEVICE IS ON.
+      //
+      // machine_setting.json names it -- it is how the core talks to the board
+      // -- so flashing that board should use the same port rather than a scan
+      // that happened to find one. A scan is a guess that is right until the
+      // day somebody plugs in a second adapter, and on that day it either
+      // refuses or, worse, picks the wrong board.
+      //
+      // The tool says WHERE its answer lives (port_from); the launcher knows
+      // nothing about uInsp. The scan stays as the fallback for the case the
+      // setting cannot cover: a machine being set up, whose config does not
+      // mention the board yet.
+      let port = null, how = null;
+      if (tool.portFrom) {
+        try {
+          const ms = JSON.parse(fs.readFileSync(
+            path.join(cfg.workingDir, 'data', 'machine_setting.json'), 'utf8'));
+          const v = tool.portFrom.split('.').reduce((o, k) => (o == null ? o : o[k]), ms);
+          if (typeof v === 'string' && v) { port = v; how = `machine_setting.json ${tool.portFrom}`; }
+        } catch (e) { shellLog(`tool ${name}: machine_setting.json unreadable (${e.message}) -- falling back to a scan`); }
+      }
+      if (!port) {
+        // Named, with the exact key, because the fix is one line in a file
+        // the operator can open -- and the alternative is a tool that
+        // silently picks a port belonging to a different board.
+        return { ok: false, error:
+          `machine_setting.json 裡沒有 ${tool.portFrom || 'uart_name'} —— `
+          + '不知道這塊板子在哪個序列埠,拒絕燒錄。先設定好那個周邊的 uart_name 再試'
+          + '(不會從其他裝置猜,因為猜錯就是把這塊韌體燒進另一塊板子)。' };
+      }
+      args = args.map((a) => a.replace('${PORT}', port));
+      shellLog(`tool ${name}: port ${port} (${how})`);
+    }
+
+    const wasRunning = supervisor.running;
+    if (tool.needsCoreStopped && wasRunning) {
+      shellLog(`tool ${name}: stopping the core (it holds the serial port)`);
+      await supervisor.stop();
+    }
+    let code = -1, failed = null;
+    try {
+      code = await new Promise((resolve, reject) => {
+        const p = require('node:child_process').spawn(tool.exec, args, { cwd: tool.dir, windowsHide: true });
+        // Drained, both of them: a child whose pipes fill stops, and the
+        // launcher would be waiting on a process that is waiting on us.
+        p.stdout.on('data', (d) => String(d).split(/\r?\n/).filter(Boolean).forEach((l) => shellLog(`  ${l}`)));
+        p.stderr.on('data', (d) => String(d).split(/\r?\n/).filter(Boolean).forEach((l) => shellLog(`  ${l}`)));
+        p.on('error', reject);
+        p.on('close', resolve);
+      });
+    } catch (e) { failed = e.message; }
+
+    // The core comes back whatever happened. A tool that fails must not leave
+    // the machine unable to inspect -- that would turn a failed flash into a
+    // stopped line.
+    if (tool.needsCoreStopped && wasRunning) {
+      shellLog(`tool ${name}: restarting the core`);
+      try { await startCore(); } catch (e) { shellLog(`core restart failed: ${e.message}`); }
+    }
+    if (failed) { shellLog(`tool ${name} FAILED: ${failed}`); return { ok: false, error: failed }; }
+    shellLog(`tool ${name} exited with ${code}`);
+    return { ok: code === 0, code, error: code === 0 ? null : `exited with ${code}` };
+  });
+
   ipcMain.handle('launcher:openFolder', (_e, which) => {
     const target = which === 'logs' ? cfg.logDir
                  : which === 'apps' ? cfg.appRoot
@@ -812,6 +919,19 @@ app.whenReady().then(async () => {
   createWindow();
   await showShell(null);
   if (cfg.loadError) shellLog(cfg.loadError);
+
+  // TOOLS, BEFORE ANYTHING ASKS FOR ONE.
+  //
+  // Not awaited into the start decision below: a flasher is never needed to
+  // inspect anything, so unpacking one must not delay or block the machine
+  // coming up. Failures are logged and dropped for the same reason -- see
+  // updater.installTools.
+  updater.installTools(shellLog)
+    .then((r) => {
+      const n = r.filter((t) => t.changed).length;
+      if (n) shellLog(`${n} tool(s) unpacked into ${updater.toolsDir()}`);
+    })
+    .catch((e) => shellLog(`tools: ${e.message}`));
     // The shell ASKS for the update question once it is up (launcher:updateOffer).
   // Pushing it from here raced the renderer's listener and the modal was simply
   // never shown -- see the note in shell.js.
@@ -824,8 +944,48 @@ app.whenReady().then(async () => {
   // dialog was computed, shown, and thrown away before anyone could read it,
   // which is why a machine with an update waiting in its source folder would
   // start the old version every morning and never mention it.
+  // STAY ON THE FIRST PAGE, deliberately, for this run only.
+  //
+  //     visSele.exe --shell          or   INSP_LAUNCHER_SHELL=1
+  //
+  // showApp() replaces the renderer about three seconds in, so everything the
+  // first page offers -- the version table, the update list, the tools -- is
+  // reachable only in that window, or by stopping the machine from inside the
+  // application. Flashing a board is the first job that lives THERE and nowhere
+  // else, and asking an operator to stop production to reach the button that
+  // stops production is a loop.
+  //
+  // Not a setting: autoStart:false is the persistent form of this and already
+  // exists. This is the one-off, so a maintenance session cannot leave a
+  // machine that no longer starts by itself.
+  // WHAT THIS PROCESS WAS ACTUALLY GIVEN, on disk.
+  //
+  // A packaged Electron app on Windows is a GUI subsystem binary: it has no
+  // console, so console.log and a redirected stdout are both empty, and the
+  // only way to know what argv held is to write it down. Kept rather than
+  // removed -- "the flag did nothing" is answerable in one line with this and
+  // not at all without it.
+  try {
+    fs.mkdirSync(cfg.logDir, { recursive: true });
+    fs.appendFileSync(path.join(cfg.logDir, 'launcher-boot.log'),
+      `${new Date().toISOString()} argv=${JSON.stringify(process.argv)} `
+      + `INSP_LAUNCHER_SHELL=${process.env.INSP_LAUNCHER_SHELL || ''}
+`);
+  } catch { /* a diagnostic must never stop the launcher */ }
+
+  const shellOnly = process.argv.includes('--shell')
+                 || process.env.INSP_LAUNCHER_SHELL === '1';
   const waiting = updateOffer();
-  if (cfg.values.autoStart === false) {
+  if (shellOnly) {
+    // NOT startHeld. That flag means "ask first, then carry on", and the shell
+    // acts on it: startIfHeld() reads it from the status and releases it by
+    // itself, which is right for the update question and exactly wrong here --
+    // the first version of this set it and the machine started anyway, three
+    // seconds later, with the page already replaced. --shell means do not
+    // start, full stop, so it takes the same path autoStart:false does and
+    // leaves the start to the operator's own button.
+    shellLog('--shell -- 停在啟動器畫面,這次不自動啟動(下次照常)');
+  } else if (cfg.values.autoStart === false) {
     shellLog('autoStart 為 false -- 停在啟動器畫面,不自動啟動');
     } else if (waiting) {
     startHeld = true;

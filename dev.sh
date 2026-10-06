@@ -416,7 +416,34 @@ step_flash_uinspesp32() {
 # NOT in the app package. It is a separate zip beside the updates: a flasher is
 # not part of running the machine, and 7 MB on every app update to carry a tool
 # used once per board is the wrong trade.
+# TARGETS, because there is more than one board. uInsp and SLID are both
+# ESP32s with their own firmware, their own port setting and their own place
+# in machine_setting.json -- and a fleet has machines with one, the other, or
+# both. The table is the only thing that changes when a third appears.
+#
+#     ./dev.sh fw_bundle            uinsp (the default)
+#     ./dev.sh fw_bundle slid
+#     ./dev.sh fw_bundle all
 step_fw_bundle() {
+  local targets="${1:-uinsp}"
+  [[ "$targets" == "all" ]] && targets="uinsp slid"
+  local t; for t in $targets; do _fw_bundle_one "$t"; done
+}
+
+_fw_bundle_one() {
+  local fwDir fwEnv fwOut fwTool fwTitle fwPortFrom
+  case "$1" in
+    uinsp)
+      fwDir="$ESP32_DIR"; fwEnv="$ESP32_ENV"; fwOut="fw_uInspESP32"
+      fwTool="uInspESP32-flash"; fwTitle="燒錄 uInspESP32 韌體"
+      fwPortFrom="uInspESP32_peripheral_conn_info.uart_name" ;;
+    slid)
+      fwDir="Peripheral/slideInsp_ESP32"; fwEnv="esp32dev"; fwOut="fw_SLID"
+      fwTool="SLID-flash"; fwTitle="燒錄 SLID 韌體"
+      fwPortFrom="SLID_peripheral_conn_info.uart_name" ;;
+    *) die "unknown firmware target: $1 (uinsp|slid|all)" ;;
+  esac
+  say "firmware target: $1 ($fwDir, env $fwEnv)"
   [[ -x "$PIO" ]] || die "platformio not found at $PIO"
   local vend="export_v2/_vendor/esptool-v4.8.1"
   local exe="$vend/esptool.exe"
@@ -436,10 +463,10 @@ for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
     chmod +x "$exe"; rm -rf "$tmp"
   fi
 
-  ( cd "$ESP32_DIR" && "$PIO" run -e "$ESP32_ENV" ) || die "firmware build failed"
+  ( cd "$fwDir" && "$PIO" run -e "$fwEnv" ) || die "firmware build failed"
 
-  local b="$ESP32_DIR/.pio/build/$ESP32_ENV"
-  local out="export_v2/fw_uInspESP32"
+  local b="$fwDir/.pio/build/$fwEnv"
+  local out="export_v2/$fwOut"
   rm -rf "$out"; mkdir -p "$out"
   cp "$b/partitions.bin" "$b/firmware.bin" "$out/" || die "build outputs missing"
 
@@ -452,8 +479,8 @@ for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
   # bundle would carry a bootloader for the old speed, which is a boot loop on
   # a machine nobody can see.
   local fmode ffreq
-  fmode="$(sed -n 's/^[[:space:]]*board_build.flash_mode[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' "$ESP32_DIR/platformio.ini" | head -1)"
-  ffreq="$(sed -n 's/^[[:space:]]*board_build.f_flash[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$ESP32_DIR/platformio.ini" | head -1)"
+  fmode="$(sed -n 's/^[[:space:]]*board_build.flash_mode[[:space:]]*=[[:space:]]*\([a-z]*\).*/\1/p' "$fwDir/platformio.ini" | head -1)"
+  ffreq="$(sed -n 's/^[[:space:]]*board_build.f_flash[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' "$fwDir/platformio.ini" | head -1)"
   [[ -n "$fmode" ]] || fmode=dio
   [[ -n "$ffreq" ]] || ffreq=40000000
   local fmhz=$(( ffreq / 1000000 ))
@@ -477,10 +504,36 @@ for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
 
   cp "$vend/esptool.exe" "$vend/LICENSE" "$out/" || die "esptool copy failed"
 
+  # HOW THE LAUNCHER RUNS IT, declared by the tool rather than known by the
+  # launcher. The next tool should need no launcher change.
+  #
+  # exec is resolved INSIDE the tool's own directory and nowhere else -- the
+  # update folder is a synced share, and a JSON from it naming an absolute path
+  # would be an arbitrary-execution hole in something that already runs as the
+  # operator.
+  #
+  # needs_core_stopped is the first pitfall in FLASH.md expressed as data: the
+  # core holds the serial port and does not let go for a DISCONNECT. The
+  # launcher owns the core's lifetime, so it is the one thing on this machine
+  # that can satisfy that requirement -- which is why this belongs here and not
+  # in a .bat the operator runs.
+  cat > "$out/tool.json" <<TOOLJSON
+{
+  "title": "$fwTitle",
+  "note": "會先停掉檢測核心（它佔著序列埠），燒完再啟動。燒錄期間機器不能檢測。",
+  "exec": "esptool.exe",
+  "args": ["--chip", "esp32", "--port", "\${PORT}", "--baud", "921600",
+           "write_flash", "0x0", "merged_flash.bin"],
+  "needs_core_stopped": true,
+  "needs_serial_port": true,
+  "port_from": "$fwPortFrom"
+}
+TOOLJSON
+
   local sha dirty built
   sha="$(git rev-parse --short=12 HEAD)"
   dirty=""
-  git diff --quiet -- "$ESP32_DIR" || dirty="-dirty"
+  git diff --quiet -- "$fwDir" || dirty="-dirty"
   built="$(date '+%Y-%m-%d %H:%M:%S')"
 
   # flash.bat: find the one CP210x, or name the port. Refuses on ambiguity --
@@ -514,11 +567,16 @@ BAT
   unix2dos -q "$out/flash.bat" 2>/dev/null || true
 
   sed -e "s/@SHA@/$sha$dirty/" -e "s/@BUILT@/$built/" \
-      "$ESP32_DIR/tools/FLASH.md.in" > "$out/FLASH.md" \
-    || die "FLASH.md template missing ($ESP32_DIR/tools/FLASH.md.in)"
+      "$fwDir/tools/FLASH.md.in" > "$out/FLASH.md" \
+    || die "FLASH.md template missing ($fwDir/tools/FLASH.md.in)"
 
-  local dst="InspectionCore/Core0_1/data/sync/DEV/X2Updates"
-  local zip="$dst/fw_uInspESP32_$sha$dirty.zip"
+  # INSP/, not its parent: that is what the machines' updateSource points at,
+  # and it is where release.json lives. The app packages learned this the hard
+  # way -- files written one level up look present to whoever put them there
+  # and do not exist at all to the launcher.
+  local dst="InspectionCore/Core0_1/data/sync/DEV/X2Updates/INSP"
+  [[ -d "$dst" ]] || die "no $dst -- that is where machines look"
+  local zip="$dst/${fwOut}_$sha$dirty.zip"
   rm -f "$zip"
   # Absolute, and resolved HERE: the zip is written from inside export_v2, where
   # this relative path means nothing -- it resolved against the shell's install
@@ -528,10 +586,29 @@ BAT
   ( cd export_v2 && python -c "
 import zipfile,os,sys
 z=zipfile.ZipFile(sys.argv[1],'w',zipfile.ZIP_DEFLATED)
-for root,_,fs in os.walk('fw_uInspESP32'):
+for root,_,fs in os.walk(sys.argv[2]):
     for f in fs: z.write(os.path.join(root,f))
 z.close()
-" "$zipabs" ) || die "zip failed"
+" "$zipabs" "$fwOut" ) || die "zip failed"
+
+  # tools.json is the launcher's pointer, the way release.json is for packages:
+  # it survives the file name changing, which ours does on every build because
+  # it carries the sha. Merged, not overwritten -- a second tool added later
+  # must not be dropped by rebuilding this one.
+  python - "$dst/tools.json" "${fwOut}_$sha$dirty.zip" "$fwTool" <<'PY' || die "tools.json failed"
+import json,os,sys
+p, f, name = sys.argv[1], sys.argv[2], sys.argv[3]
+try:
+    with open(p, encoding='utf-8') as fh: doc = json.load(fh)
+except Exception:
+    doc = {}
+tools = [t for t in doc.get('tools', []) if t.get('name') != name]
+tools.append({'name': name, 'file': f})
+doc['tools'] = tools
+with open(p, 'w', encoding='utf-8') as fh:
+    json.dump(doc, fh, indent=2, ensure_ascii=False); fh.write(chr(10))
+print('tools.json ->', name, '=', f)
+PY
 
   ok "firmware bundle: $zip"
   say "  git $sha$dirty, built $built"
@@ -627,6 +704,11 @@ step_down() {
 }
 
 step_up() {
+  # --shell: stay on the launcher's first page instead of starting the machine.
+  # Everything that page offers -- versions, update packages, tools -- is only
+  # reachable before showApp() replaces the renderer about three seconds in.
+  local shellArg=""
+  [[ "${1:-}" == "--shell" || "${1:-}" == "shell" ]] && shellArg="-ArgumentList '--shell'"
   [[ -f "$LAUNCHER" ]] || die "launcher not found at $LAUNCHER"
   # The launcher code goes with it, exactly as up_dev_server already did.
   # Leaving it out here meant the two ways of starting the app disagreed about
@@ -635,7 +717,7 @@ step_up() {
   # fine and then vanished the next time somebody started it the other way.
   step_launcher
   stop_launcher_quiet
-  powershell.exe -NoProfile -Command "Start-Process -FilePath '$(cygpath -w "$LAUNCHER" 2>/dev/null || echo "$LAUNCHER")'" \
+  powershell.exe -NoProfile -Command "Start-Process -FilePath '$(cygpath -w "$LAUNCHER" 2>/dev/null || echo "$LAUNCHER")' $shellArg" \
     >/dev/null 2>&1 || die "could not start the launcher"
   sleep 6
   step_status
@@ -822,9 +904,9 @@ case "$CMD" in
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.
   flash_uinspesp32) timed "uInspESP32 flash" "35s" step_flash_uinspesp32 "${1:-}" ;;
-  fw_bundle) timed "firmware bundle" "40s" step_fw_bundle ;;
+  fw_bundle) timed "firmware bundle" "40s" step_fw_bundle "${1:-}" ;;
   esp32)    die "renamed: ./dev.sh flash_uinspesp32 [COM3]" ;;
-  up)       step_up ;;
+  up)       step_up "${1:-}" ;;
   up_dev_server|updev)   step_up_dev_server ;;
   down_dev_server|downdev) step_down_dev_server ;;
   down)     step_down ;;
