@@ -25,6 +25,11 @@ WEBUI_SRC="UI/WebUI"
 LAUNCHER="export_v2/launcher/Xception INSP-win32-x64/Xception INSP.exe"
 MINGW_BIN="/c/msys64/mingw64/bin"
 ESP32_DIR="Peripheral/uInspESP32"
+LAUNCHER_SRC="UI/Launcher"
+# The core's working directory -- where data/ lives on this machine. The
+# launcher config calls it workingDir; dev.sh has always hardcoded the same
+# path in several places, so it is named once here.
+CORE_DATA_ROOT="InspectionCore/Core0_1"
 ESP32_ENV="esp32dev"
 # PlatformIO installs under the WINDOWS user profile, and $HOME in MSYS2 is
 # /home/<user> by DEFAULT -- so this pointed at a directory that does not exist
@@ -759,16 +764,97 @@ INFOJSON
   ok "assembled $ver -- Core, WebUI, scripts/boot.js, info.json"
 }
 
-# One command for a release, so the order cannot be got wrong: a full core (not
-# the fast path), a fresh WebUI, a directory built from both, and the package.
+# EVERYTHING A RELEASE IS, in one command and one order.
+#
+# The order is not a preference. A full core (never the fast path) has to exist
+# before the directory is assembled from it; the directory has to exist before
+# it can be packed; and the launcher has to be packaged before pack copies it
+# in, or the package carries the previous launcher without saying so.
+#
+# All four outputs, not just the app package. The argument for leaving the
+# launcher and the data set out is that they rarely change -- but "rarely
+# changes" is exactly the thing that goes stale unnoticed, and it is how the
+# packaged launcher came to be two months older than everything beside it and
+# the data bundle came to list a file that no longer exists. A minute of build
+# time is a bad trade against a release nobody can account for.
 step_release() {
   local ver="${1:-}"
   [[ -n "$ver" ]] || die "which version? ./dev.sh release 2.0.0-rc13 [--delta-from X.zip]"
   shift || true
   step_web
   step_core full
+  step_launcher_build
   step_assemble "$ver"
+  step_data_bundle
   step_pack "$ver" --with-launcher "$@"
+  echo
+  ok "release $ver"
+  say "  app      $(ls -la "InspectionCore/Core0_1/data/sync/DEV/X2Updates/update_${ver}_win.zip" 2>/dev/null | awk '{print $5}') bytes"
+  say "  launcher export_v2/launcher"
+  say "  data     export_v2/data_minimal.zip"
+  warn "the firmware bundles are separate: ./dev.sh fw_bundle all"
+}
+
+# ------------------------------------------------- the launcher, from source --
+#
+# THE SAME INHERITANCE, ONE LAYER DOWN.
+#
+# step_launcher copies main.js/preload.js/shell/src/tools INTO an already
+# packaged Electron app. That shell -- the electron binaries, the ICU data, the
+# version of Chromium this product actually runs -- was packaged once, long ago,
+# and has been inherited by copy ever since. Updating the `electron` devDep
+# would have changed nothing on disk, and nothing would have said so.
+#
+# This runs electron-packager, so the shell is built from package.json like
+# everything else.
+step_launcher_build() {
+  local dest="export_v2/launcher"
+  [[ -d "$LAUNCHER_SRC/node_modules" ]] || die "no $LAUNCHER_SRC/node_modules -- npm install there first"
+  say "packaging the launcher from $LAUNCHER_SRC (electron-packager)"
+  rm -rf "$dest"
+  mkdir -p "$dest"
+  ( cd "$LAUNCHER_SRC" && ./node_modules/.bin/electron-packager . \
+      --overwrite --platform=win32 --arch=x64 --prune=true \
+      --out "$(cd "$OLDPWD" && pwd)/$dest" ) >/dev/null \
+    || die "electron-packager failed"
+  [[ -f "$LAUNCHER" ]] || die "packaged, but $LAUNCHER is not there -- did the product name change?"
+  ok "launcher packaged: $LAUNCHER"
+}
+
+# ------------------------------------------------------ the minimal data set --
+#
+# From data_minimal.list in the repo, so what is in it is reviewable in a diff
+# rather than discoverable by unpacking a tarball somebody made in August.
+step_data_bundle() {
+  local out="export_v2/data_minimal.zip"
+  local list="data_minimal.list"
+  [[ -f "$list" ]] || die "no $list"
+  mkdir -p export_v2
+  rm -f "$out"
+  local missing=0 n=0 rel
+  while IFS= read -r rel; do
+    rel="${rel%%#*}"; rel="$(echo "$rel" | tr -d '[:space:]')"
+    [[ -z "$rel" ]] && continue
+    if [[ ! -f "$CORE_DATA_ROOT/$rel" ]]; then
+      warn "  missing: $rel"; missing=$((missing + 1)); continue
+    fi
+    n=$((n + 1))
+  done < "$list"
+  [[ "$missing" -eq 0 ]] || die "$missing file(s) in $list are not on disk -- fix the list or the data"
+
+  python - "$(pwd)/$out" "$CORE_DATA_ROOT" "$list" <<'PY' || die "data bundle failed"
+import io, os, sys, zipfile
+out, root, lst = sys.argv[1], sys.argv[2], sys.argv[3]
+rels = []
+for line in io.open(lst, encoding='utf-8'):
+    line = line.split('#', 1)[0].strip()
+    if line: rels.append(line)
+z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED)
+for r in rels: z.write(os.path.join(root, r), r)
+z.close()
+print('data_minimal.zip: %d files' % len(rels))
+PY
+  ok "minimal data: $out ($n files from $CORE_DATA_ROOT)"
 }
 
 # --------------------------------------------------------- the dev server --
@@ -1056,6 +1142,8 @@ case "$CMD" in
   # No shift: main already consumed the command, so "$@" is the arguments.
   pack)     step_pack "$@" ;;
   assemble) timed "assemble" "5s" step_assemble "${1:-}" ;;
+  launcher_build) timed "launcher package" "60s" step_launcher_build ;;
+  data_bundle) timed "minimal data" "5s" step_data_bundle ;;
   release)  timed "release" "3min" step_release "$@" ;;
   launcher_restore) step_launcher_restore "${1:-}" ;;
   # Named for the board, not for the chip: this repo has a dozen ESP32

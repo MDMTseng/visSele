@@ -1,0 +1,37 @@
+# What a machine needs in its data/ before it can do anything, one path per
+# line, relative to InspectionCore/Core0_1/. Comments and blanks ignored.
+#
+# A LIST IN THE REPO, because the bundle used to be made by hand: the one in
+# export_v2 was from 2026-08-28 and nothing in dev.sh or the Makefile produced
+# it, so what was in it was whatever somebody tarred up that afternoon. Six
+# weeks later nobody could say whether it was still right, and the only way to
+# find out was to unpack it.
+#
+# machine_setting.json is DELIBERATELY NOT HERE. It carries this bench's lens
+# calibration, its COM port and its station geometry -- shipping it as "minimal
+# data" would hand one machine's measurements to another, which is the same
+# mistake a def's embedded cam_param made (see wiringPanel's lens_calib_owns_scale).
+# A new machine gets one from its own setup.
+
+data/default_camera_setting.json
+data/default_camera_param.json
+data/featureDetect.json
+
+# NOT HERE, and each for its own reason:
+#
+#   machine_setting.json      this bench's COM port, station geometry, outlets
+#   lens_calib.json           this bench's lens, measured on it
+#   cameraCalibration.json    ditto
+#   stageLightCalib.json      ditto
+#
+# All four are measurements OF A MACHINE. Carrying them to another one is the
+# same mistake a def's embedded cam_param made -- the numbers keep working and
+# quietly mean something else. A new machine measures its own.
+#
+#   SLID_Setting.json         the August bundle had it; there is no such file
+#                             today, which is how six weeks of drift looks.
+#
+# A test recipe and its image would be worth shipping -- a fresh install should
+# be provable before anyone trusts it with a real part -- but the ones on this
+# bench are customer parts (data/sync/DEV/test/). That needs a recipe made for
+# the purpose, not a copy of someone's product.
