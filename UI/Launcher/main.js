@@ -858,6 +858,17 @@ function registerIpc() {
     // the machine unable to inspect -- that would turn a failed flash into a
     // stopped line.
     if (tool.needsCoreStopped && wasRunning) {
+      // LET THE PORT GO BEFORE ASKING FOR IT AGAIN.
+      //
+      // Two things need the gap. Windows releases a COM handle some time after
+      // the process that held it exits, so 'close' is not the same instant the
+      // driver lets go -- and the core opening a port that is still held gets a
+      // plain failure with nothing to say why. And the board has just been hard
+      // reset by the flash, so its boot ROM is printing at 115200 into a core
+      // that reads at 230400: that is the noise that latches the receive parser
+      // (see the auto-resync in wiringPanel). The parser heals itself now, but
+      // not being there for the noise is better than recovering from it.
+      await new Promise((r) => setTimeout(r, 2000));
       shellLog(`tool ${name}: restarting the core`);
       try { await startCore(); } catch (e) { shellLog(`core restart failed: ${e.message}`); }
     }
@@ -894,6 +905,46 @@ app.on('second-instance', () => {
 // Returns null when there is nothing to ask: checking is off, no source, no
 // pointer, the pointer already matches, the package is not here, or the
 // operator already said 'not this one' about exactly this version.
+// WHAT THE OPERATOR IS ABOUT TO INSTALL, INCLUDING EVERYTHING THEY SKIPPED.
+//
+// A machine that has been off the network, or whose operator said "later" four
+// times, does not go rc12 -> rc13: it goes rc9 -> rc13, and the four releases
+// in between never arrive as packages it can read. So the package carries the
+// WHOLE release log (dev.sh assemble puts release_log.json into info.json) and
+// the span is worked out here.
+//
+// Order comes from the array, not from parsing the version strings. "2.0.0-rc9"
+// and "2.0.0-rc13" do not compare the way anyone wants them to as strings, and
+// a comparator that gets it wrong shows the operator the wrong history with no
+// sign that it has.
+//
+// Three honest outcomes, and they are different facts:
+//   the installed version is in the log -> the span after it, up to the target
+//   it is not                           -> just the target's own notes, said so
+//   nothing is logged at all            -> nothing, rather than a made-up blank
+function releaseNotesFor(targetVersion, fromVersion) {
+  let log = [];
+  try {
+    const info = apps.readInfo(targetVersion);
+    if (info && Array.isArray(info.releases)) log = info.releases;
+  } catch { /* an older package has no log; that is not an error */ }
+  if (!log.length) return null;
+
+  const iTo = log.findIndex((r) => r && r.version === targetVersion);
+  if (iTo < 0) return null;
+  const iFrom = fromVersion ? log.findIndex((r) => r && r.version === fromVersion) : -1;
+
+  // Everything AFTER the installed one, up to and including the target.
+  const span = (iFrom >= 0 && iFrom < iTo) ? log.slice(iFrom + 1, iTo + 1) : [log[iTo]];
+  return {
+    entries: span,
+    skipped: (iFrom >= 0) ? Math.max(0, span.length - 1) : null,
+    // null means "could not place the installed version in the log", which is
+    // not the same as "no releases were skipped".
+    fromKnown: iFrom >= 0,
+  };
+}
+
 function updateOffer() {
   if (!cfg.checkUpdates) return null;
   let scan;
@@ -904,8 +955,10 @@ function updateOffer() {
   const pkg = scan.packages.find((p) => p.version === wanted);
   if (!pkg) return null;
   if (apps.isSkipped(wanted)) return null;
+  const current = apps.currentVersion();
   return { version: wanted, file: pkg.file, installed: !!pkg.installed,
-           current: apps.currentVersion(), failure: apps.setupFailure(wanted) };
+           current, failure: apps.setupFailure(wanted),
+           notes: releaseNotesFor(wanted, current) };
 }
 
 app.whenReady().then(async () => {

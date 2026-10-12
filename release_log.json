@@ -1,0 +1,34 @@
+{
+  "_why": "Release notes live in the repo, with the code they describe. The packager copies this into each package's info.json so a machine can say WHAT it is about to install -- and, when a machine skips releases, what it is about to install ALL AT ONCE. Append new entries at the END: order in this array is the order of release, which is why this is an array and not an object keyed by version. No version parsing, no sorting, no semver edge cases.",
+  "releases": [
+    {
+      "version": "2.0.0-rc11",
+      "date": "2026-10-02",
+      "notes": [
+        "CHECK 的 snap 修正:非 anchor 搜尋點只沿掃描方向移動",
+        "快速驗證不再覆蓋編輯器的物件姿態",
+        "周邊鏈路卡死後會自己復原(原本只能靠操作員按 RESYNC)",
+        "conn_info 缺 machine_type 時會警告,不再靜默選錯協定"
+      ]
+    },
+    {
+      "version": "2.0.0-rc12",
+      "date": "2026-10-06",
+      "notes": [
+        "分選出口 (cat_ok/cat_ng) 可以在 uInsp 面板設定;未設定時全部判定回報 NA、噴嘴不動",
+        "手動吹氣被擋時會說明是哪一個原因,按鈕會先變灰",
+        "腳位對照表,含輸出強制開關和輸入即時準位",
+        "更新資料夾的工具可以由啟動器解開並執行(燒錄韌體會自動先停核心)",
+        "啟動器 --shell 參數:停在首頁不自動啟動機器"
+      ]
+    },
+    {
+      "version": "2.0.0-rc13",
+      "date": "2026-10-12",
+      "notes": [
+        "版本目錄改為從建置產物重新組裝,不再複製上一版",
+        "因此 Core/ 的 DLL 與相機 runtime 每次都是這次建置的,不是累積下來的"
+      ]
+    }
+  ]
+}

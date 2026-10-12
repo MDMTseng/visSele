@@ -112,7 +112,18 @@ CORE_DEV_MARK="$APP_DIR/Core/.dev_fast_build"
 # only hint was two different timestamps in `dev.sh status`.
 install_core() {
   local src="$1"
-  [[ -d "$APP_DIR/Core" ]] || die "no $APP_DIR/Core -- is export_v2/app/current.json right?"
+  # A CONVENIENCE, NOT A RELEASE STEP. This exists so `core` then `up` runs what
+  # you just built; the build's real output is InspectionCore/dist/win, and a
+  # release gets its Core from there via step_assemble.
+  #
+  # So an app directory that does not exist yet is not an error. It used to die
+  # here, which meant a from-scratch release could not get past its own core
+  # build: assemble needs dist/win, dist/win needs `core full`, and `core full`
+  # refused because the directory assemble was about to create was not there.
+  if [[ ! -d "$APP_DIR/Core" ]]; then
+    say "no $APP_DIR/Core yet -- leaving the build in $src (assemble will place it)"
+    return 0
+  fi
   local n=0
   for exe in visSele.exe inspd_log.exe; do
     [[ -f "$src/$exe" ]] || continue
@@ -484,6 +495,11 @@ for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
   [[ -n "$fmode" ]] || fmode=dio
   [[ -n "$ffreq" ]] || ffreq=40000000
   local fmhz=$(( ffreq / 1000000 ))
+  # Flash size too: the board definition's, defaulting to the 4MB every
+  # esp32dev carries. It is part of the same header.
+  local fsize
+  fsize="$(sed -n 's/^[[:space:]]*board_upload.flash_size[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*//p' "$fwDir/platformio.ini" | head -1)"
+  [[ -n "$fsize" ]] || fsize=4MB
   local blname="bootloader_${fmode}_${fmhz}m.bin"
   local bl; bl="$(find "$HOME/.platformio/packages/framework-arduinoespressif32/tools/sdk/esp32/bin"                    -name "$blname" 2>/dev/null | head -1)"
   [[ -f "$bl" ]] || die "no $blname in the framework -- flash_mode/f_flash in platformio.ini?"
@@ -497,7 +513,26 @@ for n in ('esptool-win64/esptool.exe','esptool-win64/LICENSE'):
 
   # One file at 0x0. The offsets are the partition layout's, not a guess: they
   # are what `pio run -t upload` uses, and merge_bin is the same tool.
+  # THE HEADER SAYS dio EVEN THOUGH THE BOOTLOADER FILE SAYS qio.
+  #
+  # Not a contradiction and not a typo -- it is what `pio run -t upload` does,
+  # verbatim:
+  #
+  #   write_flash --flash_mode dio ... 0x1000 .../bootloader_qio_80m.bin
+  #
+  # The ROM always reads the bootloader in DIO; the bootloader then switches
+  # the flash to QIO for everything after it. So the file name and the header
+  # mode answer different questions, and passing the configured mode into the
+  # header -- which is the obvious thing to do -- leaves the ROM unable to read
+  # its own bootloader.
+  #
+  # That is a boot loop with a verified write and a correct image, and it is
+  # how a working board was bricked three times on 2026-10-06 while
+  # `pio run -t upload` revived it every time. merge_bin does not patch the
+  # header unless asked, so without these flags the image carries whatever the
+  # prebuilt bootloader shipped with.
   "$exe" --chip esp32 merge_bin -o "$out/merged_flash.bin" \
+    --flash_mode dio --flash_freq "${fmhz}m" --flash_size "$fsize" \
     0x1000 "$out/bootloader.bin" 0x8000 "$out/partitions.bin" \
     0xe000 "$out/boot_app0.bin" 0x10000 "$out/firmware.bin" \
     >/dev/null || die "merge_bin failed"
@@ -614,6 +649,126 @@ PY
   say "  git $sha$dirty, built $built"
   say "  $(du -h "$zip" | cut -f1) -- esptool.exe included, no Python needed on the target"
   warn "this is NOT in the app package; copy it to the machine that needs it"
+}
+
+# ---------------------------------------------------- a version from scratch --
+#
+# EVERY RELEASE WAS INHERITING THE LAST ONE.
+#
+# The way a version directory got made was `cp -r <previous> <next>`, and then
+# install_core replaced exactly two files in it: visSele.exe and inspd_log.exe.
+# Everything else in Core/ -- the 36 mingw DLLs, the camera runtimes,
+# addr2line.exe -- was whatever the FIRST version directory happened to contain,
+# carried forward by copy ever since. So "the shipped core" was an accumulation,
+# not a build output, and nothing would have told anyone if a DLL had gone stale
+# three releases ago.
+#
+# It also carried whatever else was lying in the old directory. rc12 arrived
+# with a tools/ folder copied out of rc11 -- 7 MB of flasher inside every app
+# package, which is the one thing the tools mechanism exists to avoid -- and it
+# was caught by hand, which is not a mechanism.
+#
+# This builds the directory from the build outputs and nothing else. The
+# previous version is not read, not copied, and does not need to exist.
+step_assemble() {
+  local ver="${1:-}"
+  [[ -n "$ver" ]] || die "which version? ./dev.sh assemble 2.0.0-rc13"
+  [[ "$ver" == */* || "$ver" == .* ]] && die "bad version name: $ver"
+
+  [[ -f "$WEBUI_SRC/dist/index.html" ]] || die "no WebUI build -- ./dev.sh web first"
+  local cw="InspectionCore/dist/win"
+  [[ -f "$cw/visSele.exe" ]] || die "no core build in $cw -- ./dev.sh core full first"
+  [[ -f "$cw/.dev_fast_build" ]] && die "$cw holds a FAST build -- ./dev.sh core full before a release"
+
+  local dest="export_v2/app/$ver"
+  say "assembling $dest from the build outputs (not from a previous version)"
+  rm -rf "$dest"
+  mkdir -p "$dest/Core" "$dest/scripts" || die "could not create $dest"
+
+  # Core: the whole bundle, minus the things that are tools for us rather than
+  # parts of the product. A named exclusion list, because the default has to be
+  # "ship what the build produced" -- the opposite default is how Core/ drifted
+  # in the first place.
+  local skipped=0
+  local f base
+  for f in "$cw"/*; do
+    base="$(basename "$f")"
+    case "$base" in
+      sbm_bench*.exe|sbm_scale_probe.exe|.dev_fast_build|crashlog)
+        skipped=$((skipped + 1)); continue ;;
+    esac
+    cp -r "$f" "$dest/Core/" || die "could not copy $base"
+  done
+  say "  Core: $(ls "$dest/Core" | wc -l) files from $cw ($skipped bench/dev artefacts left out)"
+
+  cp -r "$WEBUI_SRC/dist" "$dest/WebUI" || die "could not copy the WebUI"
+  cp scripts/boot.js "$dest/scripts/boot.js" || die "no scripts/boot.js in the repo"
+  # info.json carries WHAT THIS IS, not just its name.
+  #
+  # It held one field -- the version string -- so a machine in the field could
+  # not say which commit it was running, and nobody could tell a release from a
+  # rebuild of the same number. The provenance half is written by the build,
+  # because a hand-maintained version line is wrong eventually (FLASH.md proved
+  # that one already).
+  #
+  # The whole release log travels with it, not just this version's entry. A
+  # machine that skips releases -- rc9 straight to rc13 -- needs the notes for
+  # everything in between, and it cannot ask for packages it never received.
+  python - "$dest/info.json" "$ver" <<'INFOJSON' || die "info.json failed"
+import json, subprocess, sys, datetime, io
+out, ver = sys.argv[1], sys.argv[2]
+def git(*a):
+    try: return subprocess.check_output(('git',)+a, text=True).strip()
+    except Exception: return None
+doc = {
+    'version': ver,
+    'commit': git('rev-parse', '--short=12', 'HEAD'),
+    'branch': git('rev-parse', '--abbrev-ref', 'HEAD'),
+    # Uncommitted changes anywhere in the tree at build time. A release built
+    # dirty is not reproducible from its commit, and that is worth knowing on
+    # the machine rather than guessing at it later.
+    'dirty': bool(git('status', '--porcelain')),
+    'builtAt': datetime.datetime.now(datetime.timezone.utc)
+                 .isoformat(timespec='seconds').replace('+00:00', 'Z'),
+}
+try:
+    with io.open('release_log.json', encoding='utf-8') as fh:
+        doc['releases'] = json.load(fh).get('releases', [])
+except Exception as e:
+    doc['releases'] = []
+    print('release_log.json not read (%s) -- shipping without notes' % e)
+with io.open(out, 'w', encoding='utf-8', newline=chr(10)) as fh:
+    json.dump(doc, fh, indent=2, ensure_ascii=False); fh.write(chr(10))
+print('info.json: %s %s%s, %d release entries'
+      % (ver, doc['commit'], ' (dirty)' if doc['dirty'] else '', len(doc['releases'])))
+INFOJSON
+
+  # Point at it, so install/up/pack all mean this one.
+  printf '{\n  "version": "%s",\n  "selectedAt": "%s"\n}\n' \
+    "$ver" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" > export_v2/app/current.json
+
+  # VERSION and APP_DIR were read from current.json when this script started,
+  # so the steps after this one -- pack above all -- would still be pointing at
+  # whatever was current before, or at the 2.0.0-rc2 fallback on a machine with
+  # no current.json at all. Writing the file is not enough; this process has to
+  # be told too.
+  VERSION="$ver"
+  APP_DIR="export_v2/app/$ver"
+  CORE_DEV_MARK="$APP_DIR/Core/.dev_fast_build"
+
+  ok "assembled $ver -- Core, WebUI, scripts/boot.js, info.json"
+}
+
+# One command for a release, so the order cannot be got wrong: a full core (not
+# the fast path), a fresh WebUI, a directory built from both, and the package.
+step_release() {
+  local ver="${1:-}"
+  [[ -n "$ver" ]] || die "which version? ./dev.sh release 2.0.0-rc13 [--delta-from X.zip]"
+  shift || true
+  step_web
+  step_core full
+  step_assemble "$ver"
+  step_pack "$ver" --with-launcher "$@"
 }
 
 # --------------------------------------------------------- the dev server --
@@ -900,6 +1055,8 @@ case "$CMD" in
   launcher) step_launcher ;;
   # No shift: main already consumed the command, so "$@" is the arguments.
   pack)     step_pack "$@" ;;
+  assemble) timed "assemble" "5s" step_assemble "${1:-}" ;;
+  release)  timed "release" "3min" step_release "$@" ;;
   launcher_restore) step_launcher_restore "${1:-}" ;;
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.

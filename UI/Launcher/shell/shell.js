@@ -500,6 +500,41 @@ function showUpdateOffer(offer) {
       b.appendChild(el('div', 'note err',
         `這一版先前試過並失敗:${offer.failure.reason || '(沒有留下原因)'}`));
     }
+    // WHAT CHANGED, including the releases this machine never saw.
+    //
+    // The dialog said only "old -> new", so the operator's answer to "should I
+    // install this" was based on two version numbers. On a machine that has
+    // skipped four releases that is the least informative thing on the screen.
+    //
+    // Collapsed by default when the span is long: the decision is usually
+    // "yes", and a wall of text in front of it gets dismissed unread, which is
+    // the behaviour the skip checkbox below already exists to avoid.
+    if (offer.notes && offer.notes.entries && offer.notes.entries.length) {
+      const n = offer.notes;
+      const many = n.entries.length > 1;
+      const d = document.createElement('details');
+      d.open = !many;
+      const sum = document.createElement('summary');
+      sum.textContent = many
+        ? `這次會一次裝上 ${n.entries.length} 個版本的更動`
+        : '這一版的更動';
+      d.appendChild(sum);
+      for (const r of n.entries) {
+        d.appendChild(el('div', 'ver', r.version + (r.date ? ' · ' + r.date : '')));
+        const ul = document.createElement('ul');
+        for (const line of (r.notes || [])) ul.appendChild(el('li', null, line));
+        d.appendChild(ul);
+      }
+      if (!n.fromKnown) {
+        // Said out loud rather than quietly showing one entry: "I could not
+        // place your version" and "nothing was skipped" look identical
+        // otherwise, and they are opposite facts.
+        d.appendChild(el('div', 'note',
+          '目前這一版不在更新紀錄裡,所以只顯示新版本自己的更動 —— '
+          + '中間可能還有別的版本。'));
+      }
+      b.appendChild(d);
+    }
     // SKIP IS PART OF THE ANSWER, not a separate menu somewhere. Without it the
     // same question returns at every start and people learn to dismiss it
     // without reading -- which is how a real update gets missed later.
