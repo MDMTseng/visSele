@@ -128,15 +128,15 @@ Core0_1 ↔ uInspESP32 走 **USB serial 230400**,核心的周邊 console 在 **4
 
 **狀態不寫在這裡,寫在 handover。** 本頁是不常變的地圖;會動的東西(現在做到哪、
 下一步、哪些會誤導你)放在**最新一份 `InspectionCore/docs/HANDOVER_*.md`**——
-目前是 `HANDOVER_2026-08-18.md`。每輪 sprint 收尾時只更新那份,這樣這段永遠指向
+目前是 **`HANDOVER_2026-12-03.md`**。每輪 sprint 收尾時只更新那份,這樣這段永遠指向
 真相,而不是某天的快照。開工前讀那份的 §1 State 與 §2 What will mislead you。
 
-- **開什麼工 / 排序**:`HANDOVER_2026-08-18.md` §3 TODO
+- **開什麼工 / 排序**:`HANDOVER_2026-12-03.md` §4 TODO
 - **有哪些 bug、修了哪些**:`AUDIT_BACKLOG_2026-08-18.md`(本輪,逐項標註 VERIFIED/REPORTED)
   與 `AUDIT_BACKLOG_2026-08-15.md`(上一輪,仍有未結項)
 - **怎麼驗**:`REGRESSION_TESTS.md`
 
-分支目前是 `ct/win-bench-bringup`(此段隨 handover 更新)。
+分支目前是 `master`(此段隨 handover 更新)。
 
 ---
 
