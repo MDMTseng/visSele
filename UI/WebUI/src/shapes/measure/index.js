@@ -160,6 +160,132 @@ export function applyDefaults(shape) {
   return applyDefaultsFromFields(shape, commonFields);
 }
 
+// Refs each subtype's draw dereferences without checking. One table, used by
+// the draw guard and by the scaffolding below, so the two cannot disagree.
+const REF_NEEDED = {
+  [SHAPE_TYPE.measure_subtype.sigma]: 1,
+  [SHAPE_TYPE.measure_subtype.radius]: 1,
+  [SHAPE_TYPE.measure_subtype.circle_info]: 1,
+  [SHAPE_TYPE.measure_subtype.distance]: 2,
+  [SHAPE_TYPE.measure_subtype.angle]: 2,
+  [SHAPE_TYPE.measure_subtype.calc]: 0,
+};
+
+// WHAT A SUBTYPE NEEDS IN PLACE BEFORE IT CAN BE DRAWN OR EDITED.
+//
+// Each measure subtype reads fields the others do not have: calc needs
+// `calc_f` (the editor dereferences calc_f.exp on its first render), angle and
+// distance need two ref slots, circle_info needs an info_type. A shape that
+// says `subtype: "calc"` without a calc_f is not an empty calc -- it is a
+// shape that throws when the property sheet opens it, and a throw in render
+// takes the whole editor down. That is exactly what a field machine reported
+// as 當機 (CT 2026-12-03): the subtype dropdown in the per-shape property
+// sheet wrote `{...shape, subtype}` and nothing else, because the scaffolding
+// lived in the LEGACY JsonEditBlock path (InspectionEditorLogic's
+// keyTrace[0] == "subtype" case) and the new sheet does not go through it.
+//
+// So the scaffolding lives here, once, and both paths call it.
+//
+//   reset:false (changing an EXISTING shape's subtype) adds only what is
+//     missing. The label position, the name and the limits an operator
+//     already set are theirs; a type change must not silently discard them.
+//   reset:true (the legacy path, which runs when a measure is first given a
+//     subtype) also zeroes pt1 and the limits, as it always has.
+// The fields each subtype OWNS -- the ones that mean nothing to any other
+// subtype. `ref` is owned by all of them: the slots are picked by hand, and
+// how many there are is the subtype's business.
+const SUBTYPE_OWNED = {
+  [SHAPE_TYPE.measure_subtype.calc]: ['calc_f'],
+  [SHAPE_TYPE.measure_subtype.distance]: ['ref_baseLine'],
+  [SHAPE_TYPE.measure_subtype.angle]: ['angle_mode', 'angle_range', 'nominal_deg'],
+  [SHAPE_TYPE.measure_subtype.circle_info]: ['info_type'],
+};
+const ownedKeys = (subtype) => ['ref'].concat(SUBTYPE_OWNED[subtype] || []);
+
+// Where a subtype's settings wait while another subtype is selected.
+export const SUBTYPE_STASH_KEY = 'subtype_bk';
+
+export function scaffoldMeasureSubtype(shape, subtype, { reset = false } = {}) {
+  const next = { ...shape, subtype };
+  const S = SHAPE_TYPE.measure_subtype;
+  const refSlots = (n) => {
+    const cur = Array.isArray(next.ref) ? next.ref : [];
+    next.ref = Array.from({ length: n }, (_, i) => cur[i] || {});
+  };
+
+  if (REF_NEEDED[subtype] === undefined) {
+    log.info('scaffoldMeasureSubtype: ' + subtype + ' is not a measure subtype');
+    return undefined;   // not a subtype we know -- caller decides
+  }
+
+  // A SUBTYPE CHANGE MUST BE UNDOABLE.
+  //
+  // The ref slots are the expensive part of a measure: an operator picked each
+  // one by hand off the canvas. Switching subtype changes how many there are,
+  // so some of them -- all of them, going to 運算, which uses none -- have
+  // nowhere to go. Thrown away, one mis-tap on the dropdown costs that work
+  // and there is no way back (CT 2026-12-03).
+  //
+  // So the leaving subtype's own settings are put aside under subtype_bk,
+  // keyed by subtype, and taken back out if that subtype is ever selected
+  // again. The stash rides in the def file, so "switch back" still works
+  // tomorrow, and it holds one entry per subtype -- switching A->B->A->B does
+  // not pile up.
+  //
+  // Only fields the OLD subtype owned are moved. Everything shared -- the
+  // name, the label point, the limits, the judge flags -- never leaves the
+  // shape at all.
+  const prev = shape.subtype;
+  if (prev !== undefined && prev !== subtype) {
+    const stash = {};
+    for (const k of ownedKeys(prev))
+      if (next[k] !== undefined) { stash[k] = next[k]; delete next[k]; }
+    if (Object.keys(stash).length)
+      next[SUBTYPE_STASH_KEY] = { ...(next[SUBTYPE_STASH_KEY] || {}), [prev]: stash };
+  }
+
+  // Coming back to a subtype used before: take its settings back out.
+  const saved = next[SUBTYPE_STASH_KEY] && next[SUBTYPE_STASH_KEY][subtype];
+  if (saved) for (const k of ownedKeys(subtype))
+    if (saved[k] !== undefined) next[k] = saved[k];
+
+  refSlots(REF_NEEDED[subtype]);
+
+  switch (subtype) {
+    case S.sigma:
+    case S.radius:
+      break;
+    case S.circle_info:
+      if (next.info_type === undefined) next.info_type = 'NA';
+      break;
+    case S.calc:
+      // calc references other MEASURES through its expression, not through
+      // ref slots -- the legacy path empties ref for exactly that reason.
+      if (!next.calc_f || typeof next.calc_f !== 'object')
+        next.calc_f = { exp: '0', post_exp: ['0'] };
+      break;
+    case S.distance:
+      if (next.ref_baseLine === undefined) next.ref_baseLine = {};
+      break;
+    case S.angle:
+      // New angles are vector angles (CT 2026-09-09): direction vectors, a
+      // range, a nominal -- no intersection, no quadrant. Only defaulted, so
+      // a def that already chose the classic quadrant angle keeps it.
+      if (next.angle_mode === undefined) {
+        next.angle_mode = 'signed';
+        next.angle_range = 'signed90';
+        next.nominal_deg = 0;
+      }
+      break;
+    default:
+      break;
+  }
+
+  if (reset)
+    Object.assign(next, { pt1: { x: 0, y: 0 }, value: 0, USL: 0, LSL: 0, UCL: 0, LCL: 0 });
+  return next;
+}
+
 // Kept exported for devtools (__GP_MEASURE__) + any external consumer. The
 // dispatch by changedKey duplicates what the per-field onChange does; both
 // paths share the same couple_* primitives so they stay in sync.
@@ -235,6 +361,18 @@ export function draw(ctx, shape, renderer, {
               // renderer.draw_aimcross(ctx, shape.pt1, renderer.getPointSize()*3,0.3);
             }
 
+            // HOW MANY REFS THE SUBTYPE ACTUALLY READS -- not just whether the
+            // ones present resolved.
+            //
+            // The reduce below returns TRUE for an EMPTY ref list, because
+            // there is nothing in it to be undefined. An angle with no refs
+            // therefore sailed past this guard and the angle draw dereferenced
+            // subObjs[0].pt2 -- the crash a field machine hit (CT 2026-12-03)
+            // by switching a 運算 measure, whose ref list is empty by
+            // definition, to 角度. scaffoldMeasureSubtype now gives the new
+            // subtype its ref slots, but the guard has to hold on its own: a
+            // def written by any older build can still arrive short.
+            if (subObjs.length < (REF_NEEDED[shape.subtype] || 0)) return;
             let subObjs_valid = subObjs.reduce((acc, cur) => acc && (cur !== undefined), true);
             if (!subObjs_valid) return;
 

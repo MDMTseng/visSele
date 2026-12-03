@@ -15,7 +15,7 @@ import { B } from './bounds';
 import React from 'react';
 import { useSelector } from 'react-redux';
 import { SHAPE_TYPE } from 'REDUX_STORE_SRC/actions/UIAct';
-import { fields as measureFields } from '../measure';
+import { fields as measureFields, scaffoldMeasureSubtype, SUBTYPE_STASH_KEY } from '../measure';
 import { ANGLE_RANGES } from '../measure/angle';
 import { BACK_SIDE_LIMITS_ENABLED } from 'UTIL/backSideLimits';
 import { Measure_Calc_Editor } from 'JSSRCROOT/DefConfUI';
@@ -102,14 +102,31 @@ export function MeasurePropertySheet({
   const rangeLabel = (k) => { const r = ANGLE_RANGES.find((x) => x.key === k); return r ? r.label : k; };
   const rangeHint = (k) => { const r = ANGLE_RANGES.find((x) => x.key === k); return r ? r.hint : ''; };
   const refCount     = isCalc ? 0 : 3;
+  // Subtypes this measure has been before, whose settings are waiting under
+  // subtype_bk. Listed so the operator can see the switch is reversible.
+  const stashedSubtypes = Object.keys(shape[SUBTYPE_STASH_KEY] || {})
+    .filter((v) => v !== shape.subtype);
 
   return <div>
     <Row label={t('type')}><span style={{ fontSize: 12 }}>{t('measure')}</span></Row>
     <TextField label={t('name')} value={shape.name}
       onCommit={(name) => onUpdate({ ...shape, name })} />
+    {/* A subtype change has to bring the new subtype's own fields with it --
+        calc without calc_f throws on the next render. scaffoldMeasureSubtype
+        adds only what is missing; the operator's label point and limits stay. */}
     <DropdownField label={t('subtype')} value={shape.subtype}
       options={SUBTYPES} optionLabel={(v) => t('opt_' + v)}
-      onChange={(subtype) => onUpdate({ ...shape, subtype })} />
+      onChange={(subtype) => {
+        const next = scaffoldMeasureSubtype(shape, subtype);
+        if (next) onUpdate(next);
+      }} />
+    {/* A dropdown that silently discards hand-picked refs is a trap. It no
+        longer does -- but the operator has to be TOLD that, at the moment of
+        the change, or they will still redo the work by hand. */}
+    {stashedSubtypes.length > 0 && <Row label="">
+      <span style={{ fontSize: 11, color: '#888' }}>
+        已保留 {stashedSubtypes.map((v) => t('opt_' + v)).join('、')} 的設定,切回去會自動還原
+      </span></Row>}
 
     {/* Angle mode. 'signed' is the parallelism / squareness measure: the
         rotation from line A (ref 0, the reference) to line B minus the

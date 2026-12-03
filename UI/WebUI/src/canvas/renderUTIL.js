@@ -86,6 +86,11 @@ function scanClipNote(clip) {
 }
 
 const log = mkLog("canvas.draw");
+
+// Shapes whose draw has already been reported as throwing, keyed id|message.
+// The draw loop runs per frame; without this one broken shape writes the same
+// line thousands of times and buries the rest of the log.
+const DRAW_FAILED = new Set();
 import dclone from 'clone';
 import Color from 'color';
 import { MEASURE_RESULT_VISUAL_INFO, SHAPE_TYPE_COLOR } from './renderConst';
@@ -853,11 +858,43 @@ class renderUTIL {
       // included in every call — destructuring at each draw picks what it needs.
       const mod = getShapeModule(eObject.type);
       if (mod && mod.draw) {
-        mod.draw(ctx, eObject, this, {
-          inFullDisplay, shapeList, next_ShapeColor, skip_id_list,
-          unitConvert, drawSubObjs,
-          ShapeColor, measureValueCache,
-        });
+        // ONE BAD SHAPE MUST NOT TAKE THE CANVAS DOWN WITH IT.
+        //
+        // This loop draws every shape of the def. A throw anywhere inside a
+        // draw -- a half-edited shape missing a field, a .toFixed on an
+        // undefined limit -- escaped to the render call and killed the WHOLE
+        // frame: no shapes, no overlay, and it threw again on every repaint,
+        // so the editor looked frozen. That is what the field calls 當機, and
+        // it leaves nothing behind to say WHICH shape did it.
+        //
+        // Catching here draws every other shape and reports the offender once
+        // per id+message -- the draw runs per frame, so logging unguarded
+        // would be thousands of identical lines. The message carries the id,
+        // type and subtype, which is what the launcher's webui_console.log
+        // needs to make a field freeze diagnosable without a reproduction.
+        // A shape that throws mid-transform never reaches its own restore(),
+        // and every shape after it would then draw in that shape's frame.
+        // The save() here is this loop's marker and the finally pops exactly
+        // one level: balanced when the module balanced itself, and the one
+        // level back when it threw inside a save().
+        ctx.save();
+        try {
+          mod.draw(ctx, eObject, this, {
+            inFullDisplay, shapeList, next_ShapeColor, skip_id_list,
+            unitConvert, drawSubObjs,
+            ShapeColor, measureValueCache,
+          });
+        } catch (e) {
+          const key = eObject.id + '|' + (e && e.message);
+          if (!DRAW_FAILED.has(key)) {
+            DRAW_FAILED.add(key);
+            log.error('shape draw threw -- shape skipped, canvas kept',
+              { id: eObject.id, type: eObject.type, subtype: eObject.subtype,
+                name: eObject.name, err: String(e && e.stack || e) });
+          }
+        } finally {
+          ctx.restore();
+        }
       }
     });
     return measureValueCache;

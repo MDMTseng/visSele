@@ -1074,7 +1074,12 @@ export function Measure_Calc_Editor({ target, onChange, className, renderContext
   //console.log(target.obj.calc_f);
 
   let ele = GetObjElement(target.obj, target.keyTrace);
-  let fx = ele;
+  // A calc measure with no calc_f is a def written by a build that did not
+  // scaffold the subtype (see scaffoldMeasureSubtype). Reading .exp off it
+  // throws DURING RENDER, which takes the whole editor pane out and shows
+  // nothing but the error boundary -- so an empty expression stands in and
+  // the operator can simply type the one they wanted.
+  let fx = (ele && typeof ele === 'object') ? ele : { exp: '0', post_exp: ['0'] };
   const [fxOK, setFxOK] = useState(false);
 
   const inputEl = useRef(null);

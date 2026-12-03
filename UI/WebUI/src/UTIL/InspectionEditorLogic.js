@@ -129,6 +129,7 @@ export function MEASURERSULTRESION_reducer(res, measure_result_region) {
 // Unregistered types pass through unchanged (matches the pre-refactor default
 // case). Existing per-type behavior is preserved verbatim by the modules.
 import { getShapeModule } from 'JSSRCROOT/shapes';
+import { scaffoldMeasureSubtype } from 'JSSRCROOT/shapes/measure';
 
 export function Shape_Attr_Fill(shapeObject) {
   const mod = getShapeModule(shapeObject && shapeObject.type);
@@ -659,57 +660,21 @@ export class InspectionEditorLogic {
               }
             }
             else if (keyTrace[0] == "subtype") {
-              let acceptData = true;
-              switch (cand) {
-                case SHAPE_TYPE.measure_subtype.sigma:
-                case SHAPE_TYPE.measure_subtype.radius:
-                  edit_info.edit_tar_info.ref = [{}];
-                  break;
-
-                case SHAPE_TYPE.measure_subtype.circle_info:
-                  edit_info.edit_tar_info.ref = [{}];
-                  edit_info.edit_tar_info.info_type="NA";
-                  break;
-
-                case SHAPE_TYPE.measure_subtype.calc:
-                  edit_info.edit_tar_info.ref = [];
-                  edit_info.edit_tar_info.calc_f = {
-                    exp: "0",
-                    post_exp: ["0"]
-                  };
-                  break;
-
-                case SHAPE_TYPE.measure_subtype.distance:
-                  edit_info.edit_tar_info.ref = [{}, {}];
-                  edit_info.edit_tar_info.ref_baseLine = {};
-                  break;
-                case SHAPE_TYPE.measure_subtype.angle:
-                  edit_info.edit_tar_info.ref = [{}, {}];
-                  // New angles are vector angles (CT 2026-09-09): direction
-                  // vectors, a range, a nominal -- no intersection, no
-                  // quadrant. The property sheet can switch back to the
-                  // classic quadrant angle; defs that never had angle_mode
-                  // keep it.
-                  edit_info.edit_tar_info.angle_mode = 'signed';
-                  edit_info.edit_tar_info.angle_range = 'signed90';
-                  edit_info.edit_tar_info.nominal_deg = 0;
-                  break;
-                default:
-                  log.info("Error: " + cand + " is not in the measure_subtype list");
-                  acceptData = false;
-              }
-              edit_info.edit_tar_info =
-                Object.assign(edit_info.edit_tar_info,
-                  {
-                    pt1: { x: 0, y: 0 },
-                    value: 0,
-                    USL: 0,
-                    LSL: 0,
-                    UCL: 0,
-                    LCL: 0,
-                  });
-              if (acceptData)
+              // The subtype's own fields (calc_f, ref slots, info_type, the
+              // angle mode) come from ONE place, shared with the per-shape
+              // property sheet -- see scaffoldMeasureSubtype. They used to be
+              // written out here only, so the newer sheet's subtype dropdown
+              // changed the subtype and nothing else, and a 運算 switched to
+              // 角度 arrived with an empty ref list and took the canvas down.
+              // reset:true keeps this path's long-standing behaviour of
+              // zeroing the label point and the limits.
+              const scaffolded = scaffoldMeasureSubtype(edit_info.edit_tar_info, cand, { reset: true });
+              if (scaffolded === undefined) {
+                log.info("Error: " + cand + " is not in the measure_subtype list");
+              } else {
+                edit_info.edit_tar_info = Object.assign(edit_info.edit_tar_info, scaffolded);
                 obj[keyTrace[keyTrace.length - 1]] = cand;
+              }
             }
             else if (keyTrace[0] == "ref_baseLine") {
               obj[keyTrace[keyTrace.length - 1]] = {
