@@ -95,6 +95,12 @@ latest_dump.dump
 
 # v2 app assembly output (make v2_app) -- a build product, not a source
 export_v2/
+# ... and anything beside it with the same job. export_v2/ was listed by NAME,
+# so renaming the directory to keep a backup (export_v2_bk, during a clean-build
+# check) made 1 GB of build output visible to `git add -A` and it went in --
+# 455 files, a 271 MB launcher.tar among them. A rename must not be able to
+# un-ignore a build directory.
+export_v2_*/
 # scratch log from a hand-run core
 InspectionCore/Core0_1/core.log
 UI/Launcher/release-builds
