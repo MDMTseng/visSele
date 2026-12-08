@@ -148,8 +148,22 @@ protected:
   {
     MVCC_INTVALUE_EX intValInfo = {0};
     int ret = GetIntValue(strKey, &intValInfo);
-    
-    // LOGI("GetIntV ret :%x  %d %d %d %d",ret,intValInfo.nCurValue,intValInfo.nMin,intValInfo.nMax,intValInfo.nInc,intValInfo.nReserved);
+    // THE RETURN CODE WAS COMPUTED AND THROWN AWAY.
+    //
+    // When the read fails -- the camera being closed is the ordinary way, and
+    // TriggerMode() is called on exactly that path -- intValInfo stays {0}.
+    // Every field is then a lie: a range of 0..0 with a step of 0, which the
+    // arithmetic below used to divide by.
+    //
+    // Refusing here is the real fix; the clamp in leastSatiValue is the belt.
+    // Writing the value anyway would be worse than the crash: it would push a
+    // number computed from a range the camera never reported.
+    if (ret != MV_OK)
+    {
+      LOGW("SetIntValue_w_Check(%s): read failed (0x%X) -- not writing, the "
+           "range it would be computed from is unknown", strKey, ret);
+      return ret;
+    }
     int value = leastSatiValue(target, intValInfo);
     return SetIntValue(strKey, value);
   }
@@ -206,6 +220,18 @@ protected:
 
   static int leastSatiValue(int target, MVCC_INTVALUE_EX range)
   {
+    // nInc IS THE DIVISOR, so it is the one field that must be checked.
+    //
+    // The guard below tests nMin and nMax and not this, and nInc==0 divided a
+    // production line's core by zero: exit 0xC0000094, measured from
+    // insp_crash_9520_20261208_132442.dmp, here, called from TriggerMode()
+    // while the camera was being closed.
+    //
+    // A granularity of zero means "no granularity", which is a step of 1 --
+    // the same answer the camera gives for a continuous value. Clamping here
+    // rather than returning an error on purpose: this is the arithmetic, and
+    // the caller above is where a failed read gets refused.
+    if (range.nInc <= 0) range.nInc = 1;
     if(range.nMin!=range.nMax && range.nMax!=0)
     {
       if (target < range.nMin)
