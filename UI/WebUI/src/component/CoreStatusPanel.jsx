@@ -111,6 +111,34 @@ export function CoreStatusPanel({ info, send }) {
     });
   };
 
+  // CRASH THE CORE ON PURPOSE.
+  //
+  // The whole crash path -- minidump, symbols, the launcher's banner, the
+  // bundle button -- is only worth having if somebody has watched it work. Up
+  // to now watching it meant `visSele --crash-test` on a command line, which
+  // these machines do not have, so the only way to see a real bundle was to
+  // wait for a real crash.
+  //
+  // Two confirmations, and they are not theatre: this stops the line. The
+  // second one is typed, because a line stoppage should cost more than two
+  // taps by somebody exploring the panel.
+  const [crashState, setCrashState] = useState('');
+  const crashTest = () => {
+    if (!window.confirm('崩潰測試\n\n這會讓檢測核心立刻當掉,產線會停。\n之後在啟動器畫面可以用「收集崩潰資料」打包帶回。\n\n確定?')) return;
+    if (window.prompt('請輸入 CRASH 以確認(此操作會停線)') !== 'CRASH') return;
+    setCrashState('busy');
+    // No reply is the SUCCESS case: the core dies mid-command, so the session
+    // never acks. A rejection here means it worked.
+    send('SC', 0, { type: 'crash_test', mode: 'fpe', confirm: 'CRASH-ME' }, undefined, {
+      resolve: (pkts) => {
+        const ss = pkts.find((p) => p.type === 'SS');
+        const d = ss && ss.data;
+        setCrashState(d && d.err ? 'refused' : 'nocrash');
+      },
+      reject: () => setCrashState('done'),
+    });
+  };
+
   const q = GetObjElement(info, ['precess_queue_status']);
 
   return (
@@ -299,6 +327,23 @@ export function CoreStatusPanel({ info, send }) {
         </Button>
         {dumpState === 'ok'   && <span style={{ marginLeft: 10, color: '#389e0d' }}>已寫出 latest_dump.dump</span>}
         {dumpState === 'fail' && <span style={{ marginLeft: 10, color: '#cf1322' }}>核心沒有 ACK</span>}
+
+        <div style={{ marginTop: 10 }}>
+          <Button size="small" danger onClick={crashTest} loading={crashState === 'busy'}>
+            崩潰測試(會停線)
+          </Button>
+          {crashState === 'done' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
+            核心已當掉 —— 到啟動器畫面按「收集崩潰資料」打包</span>}
+          {crashState === 'refused' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
+            核心拒絕(確認字串不符)</span>}
+          {crashState === 'nocrash' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
+            核心回了 ACK 卻沒當掉 —— 這一版不支援這個指令</span>}
+          <div style={{ fontSize: 12, color: '#888', marginTop: 6, lineHeight: 1.7 }}>
+            故意讓核心整數除以零,用來<b>產生一份真實的崩潰資料</b>帶回分析。
+            走的是和真正崩潰完全相同的路徑,所以堆疊是真的程式碼位置。
+            核心不會自動重啟,要在啟動器畫面按「啟動」。
+          </div>
+        </div>
         <div style={{ fontSize: 12, color: '#888', marginTop: 8, lineHeight: 1.7 }}>
           日誌存檔預設只留 WARN 以上,其餘只活在 RAM 環形緩衝區裡。這個按鈕把<b>整個環</b>
           （含 INFO/DEBUG）寫到資料目錄下的 <code>latest_dump.dump</code>,核心不會中斷。

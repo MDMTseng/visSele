@@ -83,6 +83,10 @@ LOG_MODULE("core");
 #ifndef BUILD_TIME_UTC
 #define BUILD_TIME_UTC (__DATE__ " " __TIME__)
 #endif
+// Defined far below, next to the crash site it deliberately creates. Declared
+// here because the control socket can ask for it too (SC "crash_test").
+[[noreturn]] static void trigger_test_crash(const char *mode);
+
 #ifndef BUILD_GIT_HASH
 #define BUILD_GIT_HASH "unknown"
 #endif
@@ -7774,6 +7778,50 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
           LOGW("[debug] inspection delay ACTIVE: %d ms +/-%d -- NOT a production setting",
                g_debugDelayMs.load(), g_debugDelayJitterMs.load());
         session_ACK = true;
+      }
+      else if (strcmp(cmd_type, "crash_test") == 0)
+      {
+        // CRASH ON PURPOSE, from the panel.
+        //
+        // The dump-and-symbolicate path is only worth having if somebody has
+        // SEEN it work, and until now seeing it meant a command line --
+        // `visSele --crash-test` -- which the machines this runs on do not
+        // have. A field sample of a real crash bundle could only be obtained
+        // by waiting for a real crash.
+        //
+        // Reuses the same trigger as the flag, so the stack is a realistic
+        // in-tree frame rather than something that only resembles one.
+        //
+        // GUARDED, and the guard is about the socket, not the operator. Port
+        // 4090 is bound to INADDR_ANY and the handshake has no Origin check --
+        // the `exec` command a few lines down says so at length -- so "any web
+        // page an operator happens to visit" can reach this. A page that
+        // merely probes command names must not be able to stop a production
+        // line, so the request has to carry the exact confirmation string.
+        // That stops accidents and stray tooling; it is not a defence against
+        // somebody who read this file, and the single-client policy is what
+        // keeps the real WebUI in the only slot.
+        char *mode = JFetch_STRING(json, "mode");
+        char *conf = JFetch_STRING(json, "confirm");
+        if (conf == NULL || strcmp(conf, "CRASH-ME") != 0)
+        {
+          LOGW("[crash-test] refused: no confirmation -- this stops the line, "
+               "so it is never one word away");
+          cJSON_AddStringToObject(retObj, "type", "crash_test");
+          cJSON_AddNumberToObject(retObj, "ok", 0);
+          cJSON_AddStringToObject(retObj, "err", "confirm required");
+          session_ACK = true;
+        }
+        else
+        {
+          LOGF("[crash-test] DELIBERATE CRASH requested over the control "
+               "socket, mode=%s -- the core is about to die on purpose",
+               (mode && *mode) ? mode : "fpe");
+          // Flush what we can before the process goes: the lines above are the
+          // ones that say this was asked for rather than suffered.
+          log_request_dump();
+          trigger_test_crash((mode && *mode) ? mode : "fpe");
+        }
       }
       else if (strcmp(cmd_type, "log_dump") == 0)
       {
