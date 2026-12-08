@@ -466,6 +466,14 @@ target_link_libraries(CameraLayer PUBLIC camera_sdk)
 # ===========================================================================
 add_executable(visSele Core0_1/main.cpp Core0_1/tmpCodes.cpp Core0_1/wiringPanel.cpp Core0_1/camTrigAugment.cpp)
 
+# Version resource: description, company and git hash in the file properties
+# and in every Windows dialog that names the exe (the firewall prompt above
+# all). Windows only -- windres is the RC compiler MinGW ships.
+if(WIN32)
+  enable_language(RC)
+  target_sources(visSele PRIVATE Core0_1/visSele.rc)
+endif()
+
 # Core-side frame<->object pairing. The header defaults it to 1 and states the
 # precondition for ever defaulting to 0: real-part validation, which phantom and
 # virtual traffic do not provide. So it stays 1 here and this option exists to

@@ -1,0 +1,52 @@
+// Windows version resource for visSele.exe -- WHO MADE THIS, in the place
+// Windows looks.
+//
+// visSele.exe carried no version resource at all, so every Windows dialog that
+// names it -- most visibly the firewall prompt on first run, because the core
+// listens on 4090 -- could only show the bare file name "vissele", and file
+// properties were blank. This gives it a description, a company, and the
+// commit it was built from.
+//
+// WHAT THIS DOES NOT DO: the firewall dialog's "Publisher" (發行者) still
+// reads "Unknown". That field is the AUTHENTICODE SIGNER, not CompanyName --
+// deliberately, since a trust indicator that read a string the program writes
+// about itself would let anything claim to be anyone. Only code signing
+// changes it.
+//
+// English on purpose: windres and the RC code page make Chinese here a
+// mojibake risk in exactly the dialog a customer reads.
+
+#include <winver.h>
+#include "build_info.h"   // BUILD_GIT_HASH -- generated, see cmake/gen_build_info.cmake
+
+// The numeric version mirrors _VERSION_ in wiringPanel.cpp ("1.2"). It is a
+// second copy and has to move with that one; the authoritative identity is
+// the git hash in ProductVersion, which cannot drift.
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION     1,2,0,0
+ PRODUCTVERSION  1,2,0,0
+ FILEFLAGSMASK   0x3fL
+ FILEFLAGS       0x0L
+ FILEOS          VOS_NT_WINDOWS32
+ FILETYPE        VFT_APP
+ FILESUBTYPE     0x0L
+BEGIN
+  BLOCK "StringFileInfo"
+  BEGIN
+    BLOCK "040904b0"
+    BEGIN
+      VALUE "CompanyName",      "Xception.tech"
+      VALUE "FileDescription",  "Xception INSP inspection core"
+      VALUE "FileVersion",      "1.2"
+      VALUE "InternalName",     "visSele"
+      VALUE "LegalCopyright",   "Copyright (C) Xception.tech"
+      VALUE "OriginalFilename", "visSele.exe"
+      VALUE "ProductName",      "Xception INSP"
+      VALUE "ProductVersion",   BUILD_GIT_HASH
+    END
+  END
+  BLOCK "VarFileInfo"
+  BEGIN
+    VALUE "Translation", 0x409, 1200
+  END
+END
