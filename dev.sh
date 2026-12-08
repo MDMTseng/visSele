@@ -680,6 +680,60 @@ PY
 #
 # This builds the directory from the build outputs and nothing else. The
 # previous version is not read, not copied, and does not need to exist.
+# ------------------------------------------------------- shipped symbols --
+#
+# SYMBOLS TRAVEL WITH THE BUILD, ENCRYPTED.
+#
+# They have to travel, and the reason is not convenience. A dump's addresses
+# resolve against exactly ONE binary, and the two ways of getting that binary
+# back later both fail: an archive on one bench does not outlive the bench, and
+# rebuilding from the commit does not reproduce it -- the toolchain moves,
+# ccache changes what is compiled, the build path is baked into the debug info,
+# and addr2line against the wrong build DOES NOT FAIL. It answers plausibly and
+# wrongly. So the symbols ride along with the machine they describe, and a
+# crash that comes back is self-contained.
+#
+# Encrypted, because a .debug names every function and a source map rebuilds
+# the original JSX close to verbatim, and neither belongs on a customer's
+# machine in the clear.
+#
+# COMPRESSED FIRST. Ciphertext does not compress, so encrypting before zipping
+# would turn 5.5 MB of every delta into 21.5 MB. gzip then encrypt keeps it
+# exactly the size it is today.
+SYM_KEY="scripts/dist/symbols.key"
+
+sym_encrypt() {   # <src> <dest.gz.enc>
+  [[ -f "$SYM_KEY" ]] || die "no $SYM_KEY -- see scripts/dist/README.symbols.md"
+  gzip -c "$1" | openssl enc -aes-256-cbc -pbkdf2 -md sha256       -pass "file:$SYM_KEY" -out "$2"     || die "could not encrypt $(basename "$1")"
+}
+
+sym_decrypt() {   # <src.gz.enc> <dest>
+  [[ -f "$SYM_KEY" ]] || die "no $SYM_KEY -- see scripts/dist/README.symbols.md"
+  openssl enc -d -aes-256-cbc -pbkdf2 -md sha256       -pass "file:$SYM_KEY" -in "$1" | gzip -dc > "$2"     || die "could not decrypt $(basename "$1")"
+}
+
+step_symbols_decrypt() {
+  local what="${1:-}"
+  [[ -n "$what" ]] || die "which? ./dev.sh symbols_decrypt 2.0.0-rc21 | <file.gz.enc>"
+  local n=0 f out
+  if [[ -f "$what" ]]; then
+    out="${what%.gz.enc}"
+    sym_decrypt "$what" "$out"; ok "$out"
+    return 0
+  fi
+  local src="export_v2/app/$what/symbols"
+  [[ -d "$src" ]] || die "no $src -- is $what assembled?"
+  local dest="export_v2/symbols/$what"
+  mkdir -p "$dest"
+  while IFS= read -r f; do
+    out="$dest/$(basename "${f%.gz.enc}")"
+    sym_decrypt "$f" "$out"
+    say "  $(basename "$out")  $(du -h "$out" | cut -f1)"
+    n=$((n + 1))
+  done < <(find "$src" -name '*.gz.enc')
+  ok "decrypted $n symbol file(s) into $dest"
+}
+
 step_assemble() {
   local ver="${1:-}"
   [[ -n "$ver" ]] || die "which version? ./dev.sh assemble 2.0.0-rc13"
@@ -729,7 +783,9 @@ step_assemble() {
       # unaffected -- it never needed symbols to be WRITTEN, only to be read,
       # and reading it was always going to happen here.
       *.debug)
-        mkdir -p "$symdir" && cp "$f" "$symdir/" || die "could not archive $base"
+        mkdir -p "$symdir" "$dest/symbols" || die "could not create the symbol dirs"
+        cp "$f" "$symdir/" || die "could not archive $base"
+        sym_encrypt "$f" "$dest/symbols/$base.gz.enc"
         symn=$((symn + 1)); continue ;;
     esac
     cp -r "$f" "$dest/Core/" || die "could not copy $base"
@@ -746,7 +802,9 @@ step_assemble() {
   # production machine is us, here, after the fact.
   while IFS= read -r m; do
     [[ -e "$m" ]] || continue
-    mkdir -p "$symdir/WebUI" && mv "$m" "$symdir/WebUI/" || die "could not archive $(basename "$m")"
+    mkdir -p "$symdir/WebUI" "$dest/symbols" || die "could not create the symbol dirs"
+    sym_encrypt "$m" "$dest/symbols/$(basename "$m").gz.enc"
+    mv "$m" "$symdir/WebUI/" || die "could not archive $(basename "$m")"
     symn=$((symn + 1))
   done < <(find "$dest/WebUI" -name '*.map' 2>/dev/null)
   cp scripts/boot.js "$dest/scripts/boot.js" || die "no scripts/boot.js in the repo"
@@ -806,8 +864,9 @@ INFOJSON
   # SAID OUT LOUD, because a thing that silently does not ship is a thing
   # somebody will look for on a machine at 2am.
   if [[ "$symn" -gt 0 ]]; then
-    say "  symbols: $symn file(s) held back to $symdir -- NOT on the machine"
-    say "           a dump names its build; resolve it against this directory"
+    say "  symbols: $symn file(s) -> $dest/symbols/ (encrypted, $(du -sh "$dest/symbols" | cut -f1))"
+    say "           plaintext archived here too: $symdir"
+    say "           ./dev.sh symbols_decrypt $ver"
   fi
   ok "assembled $ver -- Core, WebUI, scripts/boot.js, info.json"
 }
@@ -1394,6 +1453,7 @@ case "$CMD" in
   data_bundle) timed "minimal data" "5s" step_data_bundle ;;
   release)  timed "release" "3min" step_release "$@" ;;
   dist)     timed "distribution" "1min" step_dist "$@" ;;
+  symbols_decrypt) step_symbols_decrypt "${1:-}" ;;
   launcher_restore) step_launcher_restore "${1:-}" ;;
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.
