@@ -1658,6 +1658,120 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
     </>
 
   }
+  // THE BOARD'S OWN SETTINGS, EDITABLE.
+  //
+  // They were drawn as JSON.stringify into a <pre>: readable, and nothing
+  // else. set_setup has always existed and machineSetupUpdate() was already
+  // written -- it sat in this file inside a COMMENTED-OUT test button -- so
+  // the eight timings that decide when this machine fires its camera and its
+  // backlight could be seen and not changed. Changing them meant editing the
+  // machine's file by hand.
+  //
+  // Values come from get_setup and nowhere else, and after a write the board
+  // is asked again: the panel shows what the board says, never what was typed
+  // into it. A field that silently keeps a rejected value is worse than no
+  // field, because it reads as confirmation.
+  const SLID_SETUP_FIELDS = [
+    { k:'cam_trig_delay',      label:'相機觸發延遲', unit:'×10us', hint:'物件被偵測到之後,等多久才觸發相機' },
+    { k:'flash_trig_delay',    label:'背光觸發延遲', unit:'×10us' },
+    { k:'flash_time',          label:'背光持續',     unit:'×10us' },
+    { k:'pulse_sep_min',       label:'脈衝最小間隔', unit:'×10us', hint:'比這更近的兩次觸發視為同一個物件' },
+    { k:'pulse_width_min',     label:'脈衝寬度下限', unit:'×10us' },
+    { k:'pulse_width_max',     label:'脈衝寬度上限', unit:'×10us' },
+    { k:'pulse_debounce_high', label:'去彈跳 高',    unit:'×10us' },
+    { k:'pulse_debounce_low',  label:'去彈跳 低',    unit:'×10us' },
+  ];
+  const SLID_PIN_FIELDS = [
+    { k:'O_CameraPin_PIN', label:'相機 GPIO',  pol:'O_CameraPin_ON' },
+    { k:'O_BackLight_PIN', label:'背光 GPIO',  pol:'O_BackLight_ON' },
+    { k:'O_EM_STOP_PIN',   label:'急停 GPIO',  pol:'O_EM_STOP_ON' },
+    { k:'I_gate1Pin_PIN',  label:'閘門輸入 GPIO', pol:'I_gate1Pin_ON' },
+  ];
+
+  const [setupEdit, setSetupEdit] = useState({});   // k -> pending value
+  const [setupBusy, setSetupBusy] = useState(false);
+  const [setupErr,  setSetupErr]  = useState(null);
+  const setupDirty = Object.keys(setupEdit).length > 0;
+
+  const applySetup = () => {
+    if(!setupDirty) return;
+    setSetupBusy(true); setSetupErr(null);
+    const patch = { ...setupEdit };
+    ACT_WS_GET_OBJ((api)=>{
+      if(!api){ setSetupBusy(false); setSetupErr('裝置未連線'); return; }
+      try { api.machineSetupUpdate(patch); } catch(e){ setSetupErr(String(e)); setSetupBusy(false); return; }
+      // Ask the board what it ended up with. machineSetupUpdate acks, which is
+      // not the same as "every key landed" -- JSON_SETIF_ABLE on the firmware
+      // side silently ignores a key whose TYPE does not match, so an ack can
+      // cover a value that was never applied.
+      setTimeout(()=>{
+        ACT_WS_GET_OBJ((a2)=>{ if(a2 && typeof a2.refreshSetup==='function') a2.refreshSetup(); });
+        setSetupEdit({}); setSetupBusy(false); set_update(u=>u+1);
+      }, 300);
+    });
+  };
+
+  const setupVal = (k) => (setupEdit[k] !== undefined ? setupEdit[k]
+                           : (machineSetup ? machineSetup[k] : undefined));
+  const _SETUP_UI = (
+    <div data-testid="slid-setup-editor" style={{ marginTop:8 }}>
+      <b style={{ fontSize:12 }}>板端設定</b>
+      {machineSetup===undefined
+        ? <div style={{ fontSize:12, color:'#888' }}>尚未讀到板端設定</div>
+        : <>
+          <table style={{ fontSize:12, borderCollapse:'collapse' }}><tbody>
+            {SLID_SETUP_FIELDS.map((f)=>(
+              <tr key={f.k} title={f.hint||''}>
+                <td style={{ padding:'1px 6px 1px 0', whiteSpace:'nowrap' }}>{f.label}</td>
+                <td style={{ padding:'1px 4px' }}>
+                  <InputNumber size="small" style={{ width:96 }}
+                    data-testid={'slid-setup-'+f.k}
+                    value={setupVal(f.k)}
+                    onChange={(v)=>setSetupEdit((e)=>({ ...e, [f.k]: v }))} />
+                </td>
+                <td style={{ padding:'1px 4px', color:'#888' }}>{f.unit}</td>
+                {/* What the BOARD says, kept beside the box while it differs,
+                    so an unapplied edit can never be mistaken for the setting
+                    that is in effect. */}
+                <td style={{ padding:'1px 4px', color:'#c60' }}>
+                  {setupEdit[f.k]!==undefined && setupEdit[f.k]!==machineSetup[f.k]
+                    ? ('板上 ' + machineSetup[f.k]) : ''}
+                </td>
+              </tr>
+            ))}
+          </tbody></table>
+
+          <div style={{ fontSize:12, marginTop:4 }}>
+            {SLID_PIN_FIELDS.map((f)=>(
+              <span key={f.k} style={{ marginRight:10, whiteSpace:'nowrap' }}>
+                {f.label} <code>{machineSetup[f.k]!==undefined ? machineSetup[f.k] : '—'}</code>
+                <span style={{ color:'#888' }}>
+                  {machineSetup[f.pol]!==undefined ? (machineSetup[f.pol] ? ' 高有效' : ' 低有效') : ''}
+                </span>
+              </span>
+            ))}
+            <span style={{ marginRight:10 }}>
+              閘門 pinMode <code>{machineSetup['I_gate1Pin_MODE']!==undefined
+                ? machineSetup['I_gate1Pin_MODE'] : '—'}</code>
+            </span>
+            {machineSetup['O_CameraPin_PIN']===undefined
+              ? <Tag color="orange">舊韌體不回報腳位</Tag> : null}
+          </div>
+
+          <div style={{ marginTop:6 }}>
+            <Button size="small" type="primary" disabled={!setupDirty} loading={setupBusy}
+              data-testid="slid-setup-apply" onClick={applySetup}>套用</Button>
+            <Button size="small" disabled={!setupDirty} style={{ marginLeft:6 }}
+              data-testid="slid-setup-revert" onClick={()=>setSetupEdit({})}>還原</Button>
+            {setupErr ? <span style={{ color:'#c33', marginLeft:8 }}>{setupErr}</span> : null}
+            <span style={{ color:'#888', marginLeft:8 }}>
+              套用只改板子的 RAM;SLID 沒有任何持久化,斷電就回預設,要留住請按 SaveToFile
+            </span>
+          </div>
+        </>}
+    </div>
+  );
+
   // Shown FIRST, because it is the thing that decides whether anything else on
   // this panel is describing the firmware you think it is.
   const _FW_INFO_UI = (
@@ -1818,7 +1932,15 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
         })
       }}>SaveToFile</Button>
       
-    <pre>{JSON.stringify(machineSetup,null,2)}</pre>
+    {_SETUP_UI}
+    {/* The raw document stays, folded away: the editor shows the fields worth
+        changing, and this is the one place that shows EVERYTHING the board
+        reported -- including keys added to the firmware after this panel was
+        last touched. */}
+    <details style={{ marginTop:8 }}>
+      <summary style={{ fontSize:12, cursor:'pointer' }}>板端設定原始 JSON</summary>
+      <pre>{JSON.stringify(machineSetup,null,2)}</pre>
+    </details>
   </>
 
   // useEffect(()=>{
