@@ -3,3 +3,6 @@
 .vscode/c_cpp_properties.json
 .vscode/launch.json
 .vscode/ipch
+# Generated at build time by tools/fw_version.py -- the git hash and build
+# time of THIS image. Not source; regenerated on every build.
+fw_version_gen.c

@@ -1,6 +1,7 @@
 #include "Data_Layer_Protocol.hpp"
 #include "string.h"
 #include "stdio.h"
+#include "fw_version.h"   // FW_GIT_HASH / FW_BUILD_TIME, generated at build time
 
 
 Data_JsonRaw_Layer::Data_JsonRaw_Layer():Data_Layer_IF()// throw(std::runtime_error)
@@ -28,14 +29,32 @@ static uint32_t crc_update(uint32_t crc, uint8_t data)
     return crc;
 }
 
+// "git"/"build" are ADDITIVE. VERSION keeps its place and its meaning, so a
+// host that does not know the new keys reads exactly what it read before and
+// ignores the rest -- which is what let this ship to a fleet whose software
+// was not updated in step.
+//
+// VERSION is the protocol ("0.0.1", unchanged since 2021). These two are the
+// IMAGE, and they are the ones that answer "does this board already have the
+// crash fixes" without anyone having to remember.
+//
+// snprintf, not sprintf: the buffer now holds two compile-time strings, and a
+// dirty-tree hash is longer than a clean one. Truncation is a wrong answer;
+// a smashed stack is a wrong machine.
 int Data_JsonRaw_Layer::ask_JsonRaw_version(){
-  char sendMsg[200];
-  sprintf(sendMsg,"{\"type\":\"ask_JsonRaw_version\",\"id\":100445,\"version\":\"%s\"}",VERSION);
+  char sendMsg[256];
+  snprintf(sendMsg,sizeof(sendMsg),
+    "{\"type\":\"ask_JsonRaw_version\",\"id\":100445,\"version\":\"%s\""
+    ",\"git\":\"%s\",\"build\":\"%s\"}",
+    VERSION,FW_GIT_HASH,FW_BUILD_TIME);
   return send_json_string(0,(uint8_t*)sendMsg,strlen(sendMsg),0);
 }
 int Data_JsonRaw_Layer::rsp_JsonRaw_version(){
-  char sendMsg[200];
-  sprintf(sendMsg,"{\"type\":\"rsp_JsonRaw_version\",\"id\":100446,\"version\":\"%s\"}",VERSION);
+  char sendMsg[256];
+  snprintf(sendMsg,sizeof(sendMsg),
+    "{\"type\":\"rsp_JsonRaw_version\",\"id\":100446,\"version\":\"%s\""
+    ",\"git\":\"%s\",\"build\":\"%s\"}",
+    VERSION,FW_GIT_HASH,FW_BUILD_TIME);
   return send_json_string(0,(uint8_t*)sendMsg,strlen(sendMsg),0);
 }
 
