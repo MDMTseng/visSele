@@ -57,6 +57,8 @@ contextBridge.exposeInMainWorld('launcher', {
   updateOffer: () => ipcRenderer.invoke('launcher:updateOffer'),
   installFromSource: (file) => ipcRenderer.invoke('launcher:installFromSource', file),
   openFolder: (which) => ipcRenderer.invoke('launcher:openFolder', which),
+  crashTest: (mode) => ipcRenderer.invoke('launcher:crashTest', mode),
+  collectCrash: () => ipcRenderer.invoke('launcher:collectCrash'),
 
   // Events
   onLog: (fn) => on('launcher:log', fn),

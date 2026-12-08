@@ -306,6 +306,16 @@ function showReason(reason) {
         actionButtons(b, [
           ['開啟這次的日誌', () => L.openFolder('crashLog')],
           ['開啟日誌資料夾', () => L.openFolder('logs')],
+          // THE WHOLE BUNDLE, as one file. The evidence lives in three trees
+          // that have nothing to do with each other; nobody assembles that by
+          // hand on a touch screen, so nobody sends it.
+          ['收集崩潰資料(打包)', async () => {
+            try {
+              const r = await L.collectCrash();
+              if (r.ok) appendLog(`崩潰資料已打包:${r.path}(${r.files} 個檔案)`, 'lnc');
+              else appendLog('收集失敗:' + (r.error || ''), 'err');
+            } catch (e) { appendLog('收集失敗:' + (e.message || e), 'err'); }
+          }],
         ]);
       }
       if (Array.isArray(reason.tail) && reason.tail.length) {
@@ -846,6 +856,23 @@ $('btnInstall').onclick = async () => {
 };
 
 $('btnLogs').onclick = () => L.openFolder('logs');
+// CRASH ON PURPOSE.
+//
+// So that a real bundle can be produced and sent back without waiting for a
+// machine to die on its own -- and so the dump path itself is something that
+// has been seen working rather than assumed.
+//
+// Confirmed, and worded as what it is: this stops the line. The core is the
+// thing that decides whether a part passes, and a button that kills it must
+// never be a button somebody taps to see what it does.
+const btnCrash = $('btnCrashTest');
+if (btnCrash) btnCrash.onclick = async () => {
+  if (!window.confirm('崩潰測試\n\n這會故意讓檢測核心當掉,產線會停。\n結束後可以用「收集崩潰資料」打包帶回。\n\n確定要繼續?')) return;
+  try {
+    const r = await L.crashTest('fpe');
+    appendLog(`崩潰測試已觸發(${r.mode})`, 'lnc');
+  } catch (e) { appendLog('崩潰測試失敗:' + (e.message || e), 'err'); }
+};
 
 L.onLog(({ message }) => {
   if (toolBusy && message) busyStep(String(message).trim().slice(0, 120));

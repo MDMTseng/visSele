@@ -315,6 +315,19 @@ function clearGoodTimer() {
   if (goodTimer) { clearTimeout(goodTimer); goodTimer = null; }
 }
 
+// A DELIBERATE CRASH, ARMED FOR EXACTLY ONE START.
+//
+// The core already knows how to crash on purpose -- `visSele --crash-test fpe`
+// exists so the dump-and-symbolicate path can be exercised rather than
+// believed. It was reachable only from a command line, which on these machines
+// means not reachable: touch only, no shell, and the person who needs a sample
+// crash is standing in a factory.
+//
+// One start, never sticky. Set, consumed by the next startCore, and gone --
+// so there is no state in which the core comes back and dies again because
+// somebody forgot to turn something off.
+let crashTestOnce = null;
+
 async function startCore() {
   // Before anything reads the version list: an install interrupted between its
   // two renames leaves a version parked rather than lost, and this is the only
@@ -339,6 +352,16 @@ async function startCore() {
   setupGate = { armed: true, requested: false, since: Date.now() };
   send('launcher:setupGate', { ms: Number(cfg.values.splashHoldMs) || 0 });
 
+  if (crashTestOnce) {
+    const mode = crashTestOnce;
+    crashTestOnce = null;                       // consumed, whatever happens next
+    const prim = plan.processes.find((x) => x.primary) || plan.processes[0];
+    if (prim) {
+      prim.args = prim.args.concat(['--crash-test', mode]);
+      shellLog(`CRASH TEST: starting ${prim.id} with --crash-test ${mode} -- `
+             + 'it is meant to die, and the dump it leaves is the point');
+    }
+  }
   try {
     supervisor.start(plan);
   } catch (e) {
@@ -512,6 +535,70 @@ function registerIpc() {
     return r.canceled ? { canceled: true, filePaths: [] }
                       : { canceled: false, filePaths: r.filePaths };
   });
+
+    // Crash on purpose, so a real bundle -- dump, log, banner -- can be made
+    // and sent back. Modes are the core's own (segv/wild/abort/fpe/throw);
+    // fpe is the default because an integer divide by zero is what a machine
+    // actually died of, so the sample resembles the thing it stands in for.
+    ipcMain.handle('launcher:crashTest', async (_e, mode) => {
+      assertShell('running a crash test');
+      const m = ['segv', 'wild', 'abort', 'fpe', 'throw'].includes(mode) ? mode : 'fpe';
+      shellLog(`crash test requested (${m})`);
+      crashTestOnce = m;
+      try { if (supervisor.running) await supervisor.stop(); } catch (e) { /* reported below */ }
+      await startCore();
+      return { ok: true, mode: m };
+    });
+
+    // ONE FILE TO SEND BACK.
+    //
+    // A crash leaves its evidence in three places that have nothing to do with
+    // each other: the run log under the launcher's own logs, the minidump in
+    // the working directory's crashlog, and info.json in the version
+    // directory. Asking an operator on a touch screen to find three things in
+    // three trees and attach them is asking for two of them.
+    //
+    // Compress-Archive because it is in Windows and Electron is not shipping a
+    // zip library for this. The newest few dumps rather than all of them: they
+    // are ~30 MB each and the recent ones are the ones being asked about.
+    ipcMain.handle('launcher:collectCrash', async () => {
+      assertShell('collecting a crash bundle');
+      const items = [];
+      if (lastExit && lastExit.logFile && fs.existsSync(lastExit.logFile)) items.push(lastExit.logFile);
+      const crashDir = cfg.workingDir ? path.join(cfg.workingDir, 'crashlog') : null;
+      if (crashDir && fs.existsSync(crashDir)) {
+        const dumps = fs.readdirSync(crashDir)
+          .map((f) => path.join(crashDir, f))
+          .filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } })
+          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+          .slice(0, 3);
+        items.push(...dumps);
+      }
+      // The version's own info.json: which build, which commit, which release
+      // notes. Without it the dump names a hash and nothing says what it was.
+      if (lastStartedVersion) {
+        const inf = path.join(cfg.appRoot, lastStartedVersion, 'info.json');
+        if (fs.existsSync(inf)) items.push(inf);
+      }
+      if (!items.length) return { ok: false, error: '沒有找到可收集的檔案' };
+
+      fs.mkdirSync(cfg.logDir, { recursive: true });
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
+      const out = path.join(cfg.logDir, `crash-bundle-${stamp}.zip`);
+      const list = items.map((f) => `'${f.replace(/'/g, "''")}'`).join(',');
+      await new Promise((resolve, reject) => {
+        const ps = require('node:child_process').spawn('powershell.exe',
+          ['-NoProfile', '-NonInteractive', '-Command',
+           `Compress-Archive -Path ${list} -DestinationPath '${out.replace(/'/g, "''")}' -Force`],
+          { windowsHide: true });
+        ps.stderr.on('data', (d) => shellLog(`  ${String(d).trim()}`));
+        ps.on('error', reject);
+        ps.on('close', (c) => (c === 0 ? resolve() : reject(new Error(`Compress-Archive exited ${c}`))));
+      });
+      shellLog(`crash bundle: ${out} (${items.length} file(s))`);
+      shell.showItemInFolder(out);
+      return { ok: true, path: out, files: items.length };
+    });
 
     ipcMain.handle('launcher:startCore', async () => {
     startHeld = false;
