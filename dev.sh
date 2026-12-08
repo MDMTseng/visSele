@@ -1129,8 +1129,20 @@ step_launcher_build() {
   say "packaging the launcher from $LAUNCHER_SRC (electron-packager)"
   rm -rf "$dest"
   mkdir -p "$dest"
+  # WHOSE PRODUCT THIS IS, in the place Windows shows it.
+  #
+  # electron-packager takes CompanyName from package.json author, but leaves
+  # LegalCopyright at Electron own default -- so the shipped exe properties
+  # read "Copyright (C) 2015 GitHub, Inc.", which is both wrong and the kind
+  # of wrong a customer notices before we do.
+  #
+  # No year in the copyright, deliberately: a year has to be maintained and a
+  # stale one is worse than none. The build already carries its date in
+  # info.json and in the version directory name.
   ( cd "$LAUNCHER_SRC" && ./node_modules/.bin/electron-packager . \
       --overwrite --platform=win32 --arch=x64 --prune=true \
+      --app-copyright="Copyright (C) Xception.tech" \
+      --win32metadata.CompanyName="Xception.tech" \
       --out "$(cd "$OLDPWD" && pwd)/$dest" ) >/dev/null \
     || die "electron-packager failed"
   [[ -f "$LAUNCHER" ]] || die "packaged, but $LAUNCHER is not there -- did the product name change?"

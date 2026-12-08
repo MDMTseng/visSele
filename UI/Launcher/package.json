@@ -4,7 +4,7 @@
   "version": "2.0.0",
   "description": "Launcher and supervisor for the visSele inspection core",
   "main": "main.js",
-  "author": "Xception Tech",
+  "author": "Xception.tech",
   "license": "UNLICENSED",
   "private": true,
   "scripts": {
