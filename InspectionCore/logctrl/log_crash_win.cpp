@@ -80,8 +80,24 @@ void write_minidump(EXCEPTION_POINTERS *ep) {
      * happens the better. If it cannot be made -- read-only or full disk -- the
      * dump goes to the parent rather than not being written at all; an
      * awkwardly placed dump still explains the crash. */
-    const char *base = getenv("INSP_LOG_DIR");
-    if (!base || !*base) base = ".";
+    /* GetEnvironmentVariableA, NOT getenv.
+     *
+     * main.cpp sets INSP_LOG_DIR with SetEnvironmentVariableA, which updates
+     * the OS environment block -- the one a CHILD inherits -- but not the CRT's
+     * startup copy that getenv() reads. So the drainer (a child) found
+     * data/crashlog correctly while this, in the same process that set it,
+     * got NULL, fell back to ".", and wrote every minidump into the current
+     * directory: <appRoot>/<version>/Core/crashlog. Which the launcher DELETES
+     * when it prunes old versions -- the exact failure the comment below
+     * exists to prevent, happening silently because of how it was read.
+     * Measured 2026-12-08: the dump landed beside visSele.exe.
+     *
+     * main.cpp now also sets it with _putenv_s, so getenv works too; this
+     * reads the OS block regardless, because a crash handler is the last
+     * place to depend on two copies of the environment agreeing. */
+    static char envbuf[MAX_PATH];
+    DWORD envn = GetEnvironmentVariableA("INSP_LOG_DIR", envbuf, sizeof(envbuf));
+    const char *base = (envn > 0 && envn < sizeof(envbuf)) ? envbuf : ".";
     char dirbuf[MAX_PATH];
     snprintf(dirbuf, sizeof(dirbuf), "%s\\crashlog", base);
     const char *dir = dirbuf;

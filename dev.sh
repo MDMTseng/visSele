@@ -764,7 +764,13 @@ step_assemble() {
   for f in "$cw"/*; do
     base="$(basename "$f")"
     case "$base" in
-      sbm_bench*.exe|sbm_scale_probe.exe|.dev_fast_build|crashlog)
+      # *.log: `core full` crashes the freshly built core on purpose to prove
+      # the dump path, with no chdir=, so that run's log lands in dist/win
+      # beside the binaries -- and was copied into every package as
+      # Core/insp.log, putting this bench's own log (paths, a deliberate
+      # crash) on every customer machine. crashlog was already excluded for
+      # the same reason; the log it wrote next to it was not.
+      sbm_bench*.exe|sbm_scale_probe.exe|.dev_fast_build|crashlog|*.log)
         skipped=$((skipped + 1)); continue ;;
       # DEBUG SYMBOLS DO NOT GO TO A CUSTOMER'S MACHINE.
       #

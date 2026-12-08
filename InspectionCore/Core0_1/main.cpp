@@ -168,6 +168,13 @@ int main(int argc, char **argv)
             data_dir.pop_back();
           data_dir += "/data";
 #ifdef _WIN32
+          // BOTH copies of the environment. SetEnvironmentVariableA is the one
+          // a child process inherits (the drainer); _putenv_s is the one this
+          // process's own getenv() reads. Setting only the first left every
+          // in-process reader -- the minidump writer above all -- seeing NULL
+          // and falling back to the current directory, which is the version
+          // directory the launcher prunes. See log_crash_win.cpp.
+          _putenv_s("INSP_LOG_DIR", data_dir.c_str());
           SetEnvironmentVariableA("INSP_LOG_DIR", data_dir.c_str());
 #else
           setenv("INSP_LOG_DIR", data_dir.c_str(), 0);

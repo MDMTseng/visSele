@@ -15513,7 +15513,27 @@ static CameraLayer::status HeadlessInspContCB(CameraLayer &cl, int type, void *c
   fprintf(stderr, "[crash-test] tripping deliberate crash mode=%s\n", mode);
   fflush(stderr);
   if (strcmp(mode, "abort") == 0)      { abort(); }
-  else if (strcmp(mode, "fpe") == 0)   { volatile int z = 0; volatile int q = 1 / z; (void)q; }
+  else if (strcmp(mode, "fpe") == 0)
+  {
+    // A REAL idiv, which the C version of this never was.
+    //
+    // It read `volatile int z = 0; volatile int q = 1 / z;`. volatile forces
+    // the LOAD of z; it does not force a division. 1/z is undefined at z==0
+    // and has only three defined results otherwise, so GCC compiled it with
+    // no div instruction at all -- confirmed by disassembling this function:
+    // not one div/idiv in it. The branch fell through to the abort() backstop
+    // below, exit code 3, no exception, no dump. Every "fpe" crash test --
+    // the bench self-test and the field panel's -- tested abort(), and two
+    // rounds of diagnosis went into a C-runtime theory that the evidence never
+    // supported (2026-12-08).
+    //
+    // The asm cannot be reasoned away: it IS the instruction, and it faults
+    // the same way leastSatiValue's divide by a zero nInc did on the line.
+    volatile int zero = 0;
+    int d = zero, r;
+    __asm__ volatile ("cltd\n\tidivl %1" : "=a"(r) : "r"(d), "a"(1) : "edx");
+    (void)r;
+  }
   else if (strcmp(mode, "throw") == 0) { throw std::runtime_error("crash-test throw"); }
   else if (strcmp(mode, "wild") == 0)  { volatile int *p = reinterpret_cast<volatile int *>(0xDEADBEEFULL); *p = 1; }
   else                                 { volatile int *p = nullptr; *p = 0xDEAD; }  /* segv */
