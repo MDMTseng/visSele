@@ -596,8 +596,20 @@ export class Perif_API_Base {
         // Flatten before anything downstream looks at it: SETTABLE_KEYS is a
         // list of flat names, so a grouped reply matched none of them and the
         // entire configuration was filed as read-only device state.
-        this.machineSetup = uinspFlatten(ret);
-        this.machineSetupUpdate(this.machineSetup, true);
+        // NOT `this.machineSetup = ...` first.
+        //
+        // machineSetupUpdate decides whether to publish by comparing the new
+        // document against this.machineSetup. Assigning it HERE made that a
+        // comparison of the object with ITSELF -- always equal, never
+        // published. So every get_setup reply was read correctly and then
+        // thrown away before it reached a screen, and the panel went on
+        // showing whatever was last published: the settings FILE.
+        //
+        // That is why a SLID board flashed with firmware that reports its pin
+        // numbers still showed 舊韌體不回報腳位, and why adding a resync at
+        // the end of the file load did not help -- the extra read was just as
+        // silent as the others.
+        this.machineSetupUpdate(uinspFlatten(ret), true);
         resolve(this.machineSetup);
       }, (e) => { console.log(e); resolve(null); });
     });
