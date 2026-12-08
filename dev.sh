@@ -818,22 +818,33 @@ step_release() {
 # keeps appRoot and the working directory as siblings, because appRoot is the
 # only place the launcher deletes from.
 step_dist() {
-  local ver="" build=1
+  local ver="" build=0
   while [[ $# -gt 0 ]]; do
     case "$1" in
-      --no-build) build=0 ;;
+      --build) build=1 ;;
       -*) die "dist: unknown option $1" ;;
       *) [[ -z "$ver" ]] && ver="$1" || die "dist: one version, please" ;;
     esac
     shift
   done
-  [[ -n "$ver" ]] || die "which version? ./dev.sh dist 2.0.0-rc14 [--no-build]"
+  # Same default as pack: the version the launcher is actually running.
+  ver="${ver:-$VERSION}"
   [[ "$ver" == */* || "$ver" == .* ]] && die "bad version name: $ver"
 
+  # PACKAGING, NOT BUILDING -- and that is deliberate.
+  #
+  # dist is the same KIND of step as pack: it wraps up what a release
+  # produced. Building by default would make the shortest possible command,
+  # `./dev.sh dist`, resolve to the running version and then have assemble
+  # `rm -rf` that version's directory out from under the launcher. The
+  # convenient spelling must not be the dangerous one.
+  #
+  # So it checks instead, and names what is missing. --build is release
+  # followed by this, for when that is what you meant.
   if [[ "$build" == 1 ]]; then
     step_release "$ver"
   else
-    say "--no-build: using what is already on disk, and checking it is $ver"
+    say "packaging $ver from what is on disk (--build to build it first)"
   fi
 
   # The full package, wherever it ended up. pack writes it to X2Updates/ and it
@@ -1206,11 +1217,13 @@ ${B}dev.sh${N} -- build, install and run visSele
                                THE ONE TO USE. launcher + core full + web,
                                then assemble, data_bundle and a full package
                                into X2Updates                     ${DIM}~3min40s${N}
-      ./dev.sh dist [version] [--no-build]
+      ./dev.sh dist [version] [--build]
                                everything a machine that has NEVER had it
                                needs, in one zip: the launcher, a full
                                package, the minimal data and install.ps1.
-                               Builds first unless --no-build.    ${DIM}~8min${N}
+                               Packages what is on disk -- version defaults
+                               to the installed one, like pack. --build runs
+                               release first.                      ${DIM}~1min${N}
       ./dev.sh assemble [version]
                                build export_v2/app/<version> FROM THE BUILD
                                OUTPUTS -- never by copying the last version ${DIM}~90s${N}
@@ -1332,7 +1345,7 @@ case "$CMD" in
   launcher_build) timed "launcher package" "60s" step_launcher_build ;;
   data_bundle) timed "minimal data" "5s" step_data_bundle ;;
   release)  timed "release" "3min" step_release "$@" ;;
-  dist)     timed "distribution" "8min" step_dist "$@" ;;
+  dist)     timed "distribution" "1min" step_dist "$@" ;;
   launcher_restore) step_launcher_restore "${1:-}" ;;
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.
