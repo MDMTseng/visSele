@@ -6,9 +6,17 @@
 這兩行是**建置時寫進來的**,不是手維護的。上一版 FLASH.md 是手寫的,五週後
 它說的 commit 和包裡的韌體已經差了四個版本 —— 會過期的文件不能拿來對版本。
 
-燒進去之後 `get_version` 會原封不動回這一行,對得起來就是這包。
-`-dirty` 代表編譯當下 `Peripheral/SLID/` 有未提交的改動,那個 image
+`-dirty` 代表編譯當下 `Peripheral/slideInsp_ESP32/` 有未提交的改動,那個 image
 **不等於**它報出來的 commit。
+
+> **SLID 板子問不出自己是哪一版。** 它沒有 `get_version` / `get_fw_version`
+> 這種指令(整張指令表只有 RESET、ask/rsp_JsonRaw_version、PING、get_setup、
+> set_setup、PIN_CONF、BL_ON/OFF、EM_STOP*、Cam_Trigger、BYE),而
+> `ask_JsonRaw_version` 回的是 `Data_Layer_Protocol.hpp` 裡寫死的 `"0.0.1"`,
+> 已經兩年多沒動過。
+>
+> 所以**上面那行 git 無法在燒完之後對照驗證**。燒了什麼版本,只能靠你自己
+> 記錄這個檔名。這和 uInspESP32 不同,不要套用那邊的做法。
 
 ## 燒錄:雙擊 flash.bat
 
@@ -26,25 +34,32 @@
 `merged_flash.bin` 已經把 bootloader / partitions / boot_app0 / firmware
 合在正確的 offset 上,燒 0x0 一次到位。不用按 BOOT 鍵。
 
-## 三個一定會踩到的坑
+## 兩個一定會踩到的坑
 
 1. **先把 app 完全關掉。** core 就算收到 DISCONNECT 也不放掉序列埠,埠被佔住
-   就燒不進去。`uinsp_panel.py` 同理,不能和 core 同開。
+   就燒不進去。啟動器的工具功能會自動先停 core,這就是它存在的理由。
 2. **燒完裝置可能是 latch 住的**,心跳救不回來。拔插電,或送一次 `{"type":"RESET"}`。
-3. **燒完設定可能退回編譯預設**,而且 ack 一切正常、不會報錯。
-   `merged_flash.bin` 沒有覆蓋 NVS 區,所以設定原則上留著 —— 但韌體的設定
-   結構版本變動時會退回預設,這是兩件不同的事。**一定要驗過**。
 
-## 燒完第一件事
+## 設定會不會掉?不會 —— 因為它本來就沒存
 
-開 周邊面板看三個東西:
+SLID 韌體**完全沒有持久化**:`setMachineSetup()` 寫的是 RAM 全域變數,
+整個 `Peripheral/slideInsp_ESP32/` 找不到 Preferences / EEPROM / NVS 的任何
+使用。`cam_trig_delay`、`flash_time`、`pulse_sep_min` 這些,**每一次斷電都會
+回到編譯預設值**,靠主機在連線時重推。
 
-* **韌體版本** 要等於上面那行 git。對不上就是沒燒進去,不要往下猜。
-* **設定來自 NVS / 設定非 NVS(編譯預設值)** —— 顯示「編譯預設值」就是踩到坑 3,
-  要重推設定。顯示「NVS 設定讀不懂」代表 flash 裡有別的東西留下的設定,
-  先 `esptool.exe --chip esp32 --port COM3 erase_flash` 再重燒。
-* **分選出口** —— `cat_ok`/`cat_ng` 沒設定的話,所有判定都會回報 NA,
-  噴嘴永遠不動作,而且不會有任何錯誤訊息。
+所以燒錄對設定來說**和一次斷電沒有差別**,不需要額外的補救步驟。
+(uInspESP32 不是這樣,它有 NVS,那邊的 FLASH.md 講的 NVS 坑不適用於這裡。)
+
+## 燒完怎麼確認
+
+沒有版本可以對,所以確認的是**它活著而且在做事**:
+
+1. **核心連得上** —— 面板不是「連線異常」,PING 有回應。
+2. **設定推得進去** —— 機器跑起來,`cam_trig_delay` 之類的行為正常
+   (相機在對的時間觸發、背光有亮)。推不進去的話板子可能 latch 住,見坑 2。
+3. **實際過件** —— 讓零件走一輪,確認有觸發、有判定。
+
+對不上就是沒燒進去或板子沒起來,**不要往下猜**,拔插電重來一次。
 
 ## 這包裡的 esptool
 
