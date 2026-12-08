@@ -795,6 +795,170 @@ step_release() {
   warn "the firmware bundles are separate: ./dev.sh fw_bundle all"
 }
 
+
+# ------------------------------------------- everything a new machine needs --
+#
+# A RELEASE IS NOT AN INSTALLER.
+#
+# `release` builds the three things a machine runs, and deliberately leaves
+# them in three places, because they have three different owners:
+#
+#   the launcher    software, but it can NEVER travel in an update package --
+#                   Windows will not overwrite a running image and the launcher
+#                   is the process doing the installing
+#   a version       software, and the update package installs it
+#   data/           THE MACHINE'S. Calibration, recipes, snapshots. The
+#                   launcher never creates, copies or seeds it.
+#
+# That separation is right, and it is also why there was no answer to "how do I
+# put this on a machine that has never had it" except a list of manual steps
+# somebody had to remember. This makes the list into a folder.
+#
+# It does NOT collapse the three into one directory -- the layout it produces
+# keeps appRoot and the working directory as siblings, because appRoot is the
+# only place the launcher deletes from.
+step_dist() {
+  local ver="" build=1
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --no-build) build=0 ;;
+      -*) die "dist: unknown option $1" ;;
+      *) [[ -z "$ver" ]] && ver="$1" || die "dist: one version, please" ;;
+    esac
+    shift
+  done
+  [[ -n "$ver" ]] || die "which version? ./dev.sh dist 2.0.0-rc14 [--no-build]"
+  [[ "$ver" == */* || "$ver" == .* ]] && die "bad version name: $ver"
+
+  if [[ "$build" == 1 ]]; then
+    step_release "$ver"
+  else
+    say "--no-build: using what is already on disk, and checking it is $ver"
+  fi
+
+  # The full package, wherever it ended up. pack writes it to X2Updates/ and it
+  # is moved into INSP/ by hand, so look in both rather than being clever.
+  local pkg="" cand
+  for cand in "InspectionCore/Core0_1/data/sync/DEV/X2Updates/INSP/update_${ver}_win.zip" \
+              "InspectionCore/Core0_1/data/sync/DEV/X2Updates/update_${ver}_win.zip"; do
+    [[ -f "$cand" ]] && { pkg="$cand"; break; }
+  done
+  [[ -n "$pkg" ]] || die "no full package for $ver -- ./dev.sh release $ver (a delta cannot install a bare machine)"
+
+  local lnk="export_v2/launcher"
+  [[ -d "$lnk" ]] || die "no packaged launcher in $lnk -- ./dev.sh launcher_build"
+  [[ -f "export_v2/data_minimal.zip" ]] || die "no data bundle -- ./dev.sh data_bundle"
+
+  # The package says what it is; the version in the filename is just a filename.
+  local pkgver
+  pkgver="$(python - "$pkg" <<'PY'
+import json, sys, zipfile
+try: print(json.loads(zipfile.ZipFile(sys.argv[1]).read('info.json'))['version'])
+except Exception as e: print('')
+PY
+)"
+  [[ "$pkgver" == "$ver" ]] || die "$pkg says it is '$pkgver', not '$ver'"
+
+  local stage="export_v2/dist/visSele_${ver}_win"
+  say "staging $stage"
+  rm -rf "$stage"
+  mkdir -p "$stage/launcher" "$stage/update_source" "$stage/data" || die "could not create $stage"
+
+  cp -r "$lnk"/* "$stage/launcher/"            || die "could not copy the launcher"
+  cp "$pkg" "$stage/update_source/"            || die "could not copy $pkg"
+  cp "export_v2/data_minimal.zip" "$stage/data/" || die "could not copy the data bundle"
+  cp "scripts/dist/install.ps1" "$stage/"      || die "scripts/dist/install.ps1 missing"
+
+  # release.json so the launcher offers this package without being asked.
+  printf '{\n  "version": "%s",\n  "file": "update_%s_win.zip"\n}\n' "$ver" "$ver" \
+    > "$stage/update_source/release.json"
+
+  # The firmware flashers, when they have been built. They are NOT part of the
+  # application and never ride in its package -- but a machine whose board has
+  # to be reflashed should not need a second delivery, and the launcher already
+  # knows how to run them from the update folder.
+  #
+  # AND EVERY ONE OF THEM IS CHECKED FOR THE MODE THAT BRICKS THE BOARD.
+  #
+  # The ESP32 ROM reads the bootloader in DIO whatever the bootloader file is
+  # called, so a merged image whose header says QIO does not boot -- that is
+  # how a uInsp board was bricked once already. The header byte is right there
+  # at 0x1000+2, so there is no reason to ship on trust: a bundle that is not
+  # DIO is left out, by name, loudly. Shipping a flasher that destroys the
+  # thing it is meant to repair is worse than shipping no flasher.
+  #
+  # tools.json is then REBUILT from what was actually copied. Carrying the
+  # original would have it name a file that is not there -- which is exactly
+  # what it did on the first run of this: it offered "SLID-flash" pointing at
+  # a QIO bundle.
+  local fwsrc="InspectionCore/Core0_1/data/sync/DEV/X2Updates/INSP"
+  local fwn=0 fwskip=0 f mode
+  for f in "$fwsrc"/fw_*.zip; do
+    [[ -e "$f" ]] || continue
+    mode="$(python - "$f" <<'PY'
+import sys, zipfile
+MODE = {0: 'QIO', 1: 'QOUT', 2: 'DIO', 3: 'DOUT'}
+try:
+    z = zipfile.ZipFile(sys.argv[1])
+    n = [x for x in z.namelist() if x.endswith('/merged_flash.bin')][0]
+    b = z.read(n)[0x1000:0x1003]          # the bootloader's image header
+    print(MODE.get(b[2], 'bad-header') if b[0] == 0xE9 else 'no-image')
+except Exception as e:
+    print('unreadable')
+PY
+)"
+    if [[ "$mode" != "DIO" ]]; then
+      warn "LEFT OUT $(basename "$f") -- flash mode is $mode, not DIO; this image does not boot"
+      fwskip=$((fwskip + 1)); continue
+    fi
+    cp "$f" "$stage/update_source/" && fwn=$((fwn + 1))
+  done
+  if [[ "$fwn" -gt 0 ]]; then
+    python - "$stage/update_source" > "$stage/update_source/tools.json" <<'PY' || die "tools.json failed"
+import json, os, re, sys
+d = sys.argv[1]
+tools = []
+for f in sorted(os.listdir(d)):
+    m = re.match(r'fw_(.+?)_[0-9a-f]{12}\.zip$', f)
+    if m: tools.append({'name': m.group(1) + '-flash', 'file': f})
+print(json.dumps({'tools': tools}, indent=2))
+PY
+  fi
+  [[ "$fwskip" -gt 0 ]] && warn "$fwskip firmware bundle(s) refused -- rebuild them with ./dev.sh fw_bundle"
+
+  local sha built
+  sha="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+  git diff --quiet 2>/dev/null && git diff --cached --quiet 2>/dev/null || sha="$sha (dirty)"
+  built="$(date '+%Y-%m-%d %H:%M')"
+  sed -e "s/@VER@/$ver/g" -e "s/@SHA@/$sha/" -e "s/@BUILT@/$built/" \
+      "scripts/dist/INSTALL.md.in" > "$stage/INSTALL.md" \
+    || die "INSTALL.md template missing (scripts/dist/INSTALL.md.in)"
+
+  local out="export_v2/dist/visSele_${ver}_win.zip"
+  rm -f "$out"
+  say "zipping -- the launcher alone is $(du -sh "$stage/launcher" | cut -f1), so this takes a few minutes"
+  python - "$(pwd)/$out" "$stage" "visSele_${ver}_win" <<'PY' || die "zip failed"
+import os, sys, zipfile
+out, stage, top = sys.argv[1], sys.argv[2], sys.argv[3]
+n = 0
+z = zipfile.ZipFile(out, 'w', zipfile.ZIP_DEFLATED, compresslevel=6)
+for root, dirs, files in os.walk(stage):
+    for f in files:
+        full = os.path.join(root, f)
+        rel = os.path.relpath(full, stage).replace(os.sep, '/')
+        z.write(full, top + '/' + rel)
+        n += 1
+z.close()
+print('  %d files' % n)
+PY
+  ok "distribution: $out"
+  say "  $(du -h "$out" | cut -f1) -- launcher + full package + data + install.ps1"
+  say "  staged copy kept at $stage (copy that to a USB stick instead, if you prefer)"
+  [[ "$fwn" -gt 0 ]] && say "  $fwn firmware bundle(s) included"
+  warn "it carries NO machine_setting.json and NO test recipe -- see INSTALL.md"
+}
+
+
 # ------------------------------------------------- the launcher, from source --
 #
 # THE SAME INHERITANCE, ONE LAYER DOWN.
@@ -1035,6 +1199,29 @@ ${B}dev.sh${N} -- build, install and run visSele
 
       ./dev.sh all             core + web + install + overlay + up  ${DIM}~2min${N}
 
+  ${B}Shipping${N}   these were missing from this help for three releases; the
+               commands existed, only the help did not.
+
+      ./dev.sh release [version]
+                               THE ONE TO USE. launcher + core full + web,
+                               then assemble, data_bundle and a full package
+                               into X2Updates                     ${DIM}~3min40s${N}
+      ./dev.sh dist [version] [--no-build]
+                               everything a machine that has NEVER had it
+                               needs, in one zip: the launcher, a full
+                               package, the minimal data and install.ps1.
+                               Builds first unless --no-build.    ${DIM}~8min${N}
+      ./dev.sh assemble [version]
+                               build export_v2/app/<version> FROM THE BUILD
+                               OUTPUTS -- never by copying the last version ${DIM}~90s${N}
+      ./dev.sh launcher_build  repackage the Electron shell itself from
+                               package.json (electron-packager)    ${DIM}~20s${N}
+      ./dev.sh data_bundle     export_v2/data_minimal.zip, from the paths in
+                               data_minimal.list                  ${DIM}instant${N}
+      ./dev.sh fw_bundle [uinsp|slid|all]
+                               a firmware flasher a bare machine can run --
+                               esptool included, no Python needed   ${DIM}~40s${N}
+
   ${B}Options${N}
 
       -j N        parallel jobs for the core build (default $CORE_JOBS on this box;
@@ -1145,6 +1332,7 @@ case "$CMD" in
   launcher_build) timed "launcher package" "60s" step_launcher_build ;;
   data_bundle) timed "minimal data" "5s" step_data_bundle ;;
   release)  timed "release" "3min" step_release "$@" ;;
+  dist)     timed "distribution" "8min" step_dist "$@" ;;
   launcher_restore) step_launcher_restore "${1:-}" ;;
   # Named for the board, not for the chip: this repo has a dozen ESP32
   # firmwares under Peripheral/ and "esp32" did not say which one.
