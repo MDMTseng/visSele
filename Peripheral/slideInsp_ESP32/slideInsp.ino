@@ -718,13 +718,28 @@ class MData_uInsp:public Data_JsonRaw_Layer
         doRsp=rspAck=true;
 
       }
+      // THE PIN, not the polarity flag.
+      //
+      // This wrote to O_CameraPin_ON -- a bool whose value is 1 -- so every
+      // one of these three writes went to GPIO 1, which on an ESP32 is U0TXD:
+      // the serial line this very command arrived on. It never triggered the
+      // camera, and it stamped on the link while failing to. The production
+      // path a few hundred lines up has always had it right
+      // (digitalWrite(O_CameraPin, O_CameraPin_ON)); only this manual one was
+      // wrong, which is presumably why the button for it sat commented out in
+      // the WebUI instead of being fixed.
+      //
+      // Timing left exactly as it was: 10ms low, 100ms asserted, low. It is a
+      // bring-up shot, not the production trigger, and it blocks the loop for
+      // ~110ms -- acceptable for a button a person presses on a stopped
+      // machine, and the reason it is not something to call repeatedly.
       else if(strcmp(type,"Cam_Trigger")==0)
       {
-        digitalWrite(O_CameraPin_ON, !O_CameraPin_ON);
+        digitalWrite(O_CameraPin, !O_CameraPin_ON);
         delay(10);
-        digitalWrite(O_CameraPin_ON, O_CameraPin_ON);
+        digitalWrite(O_CameraPin, O_CameraPin_ON);
         delay(100);
-        digitalWrite(O_CameraPin_ON, !O_CameraPin_ON);
+        digitalWrite(O_CameraPin, !O_CameraPin_ON);
 
 
         doRsp=rspAck=true;

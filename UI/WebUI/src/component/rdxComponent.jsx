@@ -24,7 +24,7 @@ import { mkLog } from 'UTIL/logger';
 const log = mkLog('ui.rdx');
 import Typography from 'antd/lib/typography';
 const { Paragraph, Title } = Typography;
-import { WarningOutlined,CheckOutlined,BulbOutlined,SaveOutlined,ReloadOutlined } from '@ant-design/icons';
+import { WarningOutlined,CheckOutlined,BulbOutlined,SaveOutlined,ReloadOutlined,CameraOutlined } from '@ant-design/icons';
 const { CheckableTag } = Tag;
 import Divider from 'antd/lib/divider';
 import Slider from 'antd/lib/slider';
@@ -1688,6 +1688,34 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
     { k:'I_gate1Pin_PIN',  label:'閘門輸入 GPIO', pol:'I_gate1Pin_ON' },
   ];
 
+  // MANUAL SHOT: backlight on, trigger, backlight off.
+  //
+  // SEQUENCED, not three sends in a row. The original (commented out in this
+  // file) fired all three without waiting, which only works if nothing ever
+  // reorders or drops one -- and the point of the shot is that the backlight
+  // is ON while the camera exposes. Awaiting each makes that true by
+  // construction instead of by luck.
+  //
+  // The backlight is turned off in a finally: a failed trigger must not leave
+  // it burning.
+  const [shotBusy, setShotBusy] = useState(false);
+  const [shotErr,  setShotErr]  = useState(null);
+  const manualShot = () => {
+    setShotBusy(true); setShotErr(null);
+    ACT_WS_GET_OBJ(async (api)=>{
+      if(!api){ setShotErr('裝置未連線'); setShotBusy(false); return; }
+      try {
+        await api.sendP({ type:'BL_ON' },  3000);
+        await api.sendP({ type:'Cam_Trigger' }, 3000);
+      } catch(e) {
+        setShotErr(String(e));
+      } finally {
+        try { await api.sendP({ type:'BL_OFF' }, 3000); } catch(e2) { /* said below */ }
+        setShotBusy(false);
+      }
+    });
+  };
+
   const [setupEdit, setSetupEdit] = useState({});   // k -> pending value
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupErr,  setSetupErr]  = useState(null);
@@ -1864,6 +1892,18 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
         }>
         STOP
     </Button>
+
+    {"  "}
+    <Button
+        data-testid="slid-manual-shot"
+        icon={<CameraOutlined />}
+        key="SHOT"
+        loading={shotBusy}
+        onClick={manualShot}>
+        拍一張
+    </Button>
+    {shotErr ? <span data-testid="slid-manual-shot-err"
+                     style={{ color:'#c33', fontSize:12, marginLeft:6 }}>{shotErr}</span> : null}
 
     <Divider style={{ margin:'8px 0' }}/>
     <Button key="comm-diag"
