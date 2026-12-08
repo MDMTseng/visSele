@@ -100,7 +100,7 @@ SLID 完全沒有)、版本回報方式。`PERIPHERALS.md` §1 有對照表。
 | 3 | `launcher:updateCheck` 回傳沒有 `pending`,`UpdateNotice` 判定回覆無效後永久停用 | `UI/Launcher/main.js:741-755`、`UpdateNotice.jsx:31-34` | app 內「有新版本」提示自 2026-09-15 起不會出現 |
 | 4 | 「設為現行」(`selectVersion`)和來源表「安裝」(`installFromSource`)不跑 postinstall | `main.js:663-672`、`:871` | 包裡的啟動器 JS 不更新,也不留紀錄 |
 | 5 | SLID 改閘門腳位不生效:取樣讀建構時的 `g1.pin`,狀態卻讀新腳位 | `slideInsp.ino:293`、`:422`、`:714` | 看起來改成功,實際沒有 |
-| 6 | SLID 極性預設全為 `true`,開機 `driveInactive` 拉 LOW | `slideInsp.ino:61-64`、`:55-59` | active-low 機台開機到主機推設定前,輸出是導通的 |
+| 6 | SLID 極性預設全為 `true`,開機 `driveInactive` 拉 LOW | `slideInsp.ino:61-64`、`:55-59` | active-low 機台開機到主機推設定前,輸出是導通的。**r27 之前就是這樣**:舊韌體 `setup()` 對四支腳 `pinMode(OUTPUT)`(預設 LOW),亮燈三秒後也是全部寫 0(`e8161481^:slideInsp.ino:430-473`)。r27 只少了那三秒,穩態相同 |
 | 7 | 每次讀板子設定都把讀到的值原樣 `set_setup` 寫回(uInspMEGA/SLID/CNC) | `PerifAPI.js:534` | 多一次寫入;早於 `e1b3d068` 就存在 |
 | 8 | minidump `.dmp` 沒有清除機制,drainer 只修剪 `crash_*.dump` | `inspd_log_main.cpp:551` | 常崩潰的機台持續累積,一份約 30 MB |
 | 9 | `.dmp` 檔名用本地時間,`.dump` 與日期資料夾用 UTC | `log_crash_win.cpp:60` | 台灣早上 8 點前的崩潰,兩個檔案日期差一天 |
