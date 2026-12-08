@@ -123,9 +123,19 @@ export function CoreStatusPanel({ info, send }) {
   // second one is typed, because a line stoppage should cost more than two
   // taps by somebody exploring the panel.
   const [crashState, setCrashState] = useState('');
+  // The second confirmation is a CHECKBOX, not a typed word.
+  //
+  // It was window.prompt('輸入 CRASH'), which does nothing here twice over:
+  // Electron does not implement window.prompt -- it returns null, so the test
+  // silently never ran and the button looked broken -- and these machines are
+  // touch only, where asking for a typed word means summoning an on-screen
+  // keyboard to stop a production line.
+  //
+  // A box that must be ticked first costs the same deliberate second action
+  // and can actually be performed with a finger.
+  const [crashArmed, setCrashArmed] = useState(false);
   const crashTest = () => {
     if (!window.confirm('崩潰測試\n\n這會讓檢測核心立刻當掉,產線會停。\n之後在啟動器畫面可以用「收集崩潰資料」打包帶回。\n\n確定?')) return;
-    if (window.prompt('請輸入 CRASH 以確認(此操作會停線)') !== 'CRASH') return;
     setCrashState('busy');
     // No reply is the SUCCESS case: the core dies mid-command, so the session
     // never acks. A rejection here means it worked.
@@ -329,7 +339,13 @@ export function CoreStatusPanel({ info, send }) {
         {dumpState === 'fail' && <span style={{ marginLeft: 10, color: '#cf1322' }}>核心沒有 ACK</span>}
 
         <div style={{ marginTop: 10 }}>
-          <Button size="small" danger onClick={crashTest} loading={crashState === 'busy'}>
+          <label style={{ marginRight: 10, fontSize: 12, cursor: 'pointer' }}>
+            <input type="checkbox" checked={crashArmed} style={{ marginRight: 4 }}
+              onChange={(e) => { setCrashArmed(e.target.checked); setCrashState(''); }} />
+            我了解這會讓產線停止
+          </label>
+          <Button size="small" danger disabled={!crashArmed}
+            onClick={crashTest} loading={crashState === 'busy'}>
             崩潰測試(會停線)
           </Button>
           {crashState === 'done' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
