@@ -1395,7 +1395,8 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
         .then((r)=>{
           const git = r && (r.git || (r.data && r.data.git));
           const build = r && (r.build || (r.data && r.data.build));
-          if(git) setFwInfo({ git, build });
+          const rev = r && (r.rev || (r.data && r.data.rev));
+          if(git) setFwInfo({ git, build, rev });
           else    setFwInfo({ legacy:true });   // answered, but without the keys
         })
         .catch(()=> setFwInfo({ legacy:true })); // no reply = too old to say
@@ -1716,6 +1717,71 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
     });
   };
 
+  // IS THE SENSOR SEEING ANYTHING.
+  //
+  // Polled only while the control panel is mounted, which is the bring-up
+  // view -- this is the screen somebody is looking at when the question is
+  // "does the gate input actually move". One small read-only command a
+  // second, the same cadence the link already runs PING at.
+  //
+  // An older firmware does not know get_running_stat and does not answer; that
+  // is not a fault, it is "this board predates it", exactly as with the
+  // version query.
+  const [stat, setStat] = useState(undefined);
+  useEffect(()=>{
+    if(!SIMPLE_CTRL_UI || SLID_api===undefined) return;
+    let alive = true;
+    const tick = () => {
+      if(!alive) return;
+      ACT_WS_GET_OBJ((api)=>{
+        if(!api || typeof api.sendP!=="function") return;
+        api.sendP({ type:'get_running_stat' }, 2500)
+          .then((r)=>{ if(alive) setStat(r && r.gate ? r : { legacy:true }); })
+          .catch(()=>{ if(alive) setStat({ legacy:true }); });
+      });
+    };
+    tick();
+    const h = window.setInterval(tick, 1000);
+    return ()=>{ alive=false; window.clearInterval(h); };
+  },[SIMPLE_CTRL_UI, SLID_api]);
+
+  const lvl = (v) => v===undefined ? '—' : (v ? '1' : '0');
+  const _STAT_UI = (!SIMPLE_CTRL_UI || stat===undefined) ? null : (
+    <div data-testid="slid-running-stat" style={{ fontSize:12, marginTop:8 }}>
+      <b>即時狀態</b>
+      {stat.legacy
+        ? <span style={{ marginLeft:8 }}><Tag color="orange">舊韌體</Tag>不回報即時狀態</span>
+        : <div data-gate-accept={stat.gate.accept}
+               data-gate-ng={stat.gate.width_ng} data-gate-skip={stat.gate.skip}
+               data-di-gate={stat.di && stat.di.gate1}>
+            <div>
+              閘門輸入 <code>{lvl(stat.di && stat.di.gate1)}</code>
+              {stat.di && stat.di.gate1_active
+                ? <Tag color="green" style={{ marginLeft:4 }}>有效</Tag>
+                : <Tag style={{ marginLeft:4 }}>無</Tag>}
+              <span style={{ marginLeft:12, color:'#888' }}>
+                輸出 相機 <code>{lvl(stat['do'] && stat['do'].cam)}</code>
+                {'  '}背光 <code>{lvl(stat['do'] && stat['do'].backlight)}</code>
+                {'  '}急停 <code>{lvl(stat['do'] && stat['do'].em_stop)}</code>
+              </span>
+            </div>
+            {/* The three outcomes, together, because which one is climbing is
+                the diagnosis. Nothing moving at all means the sensor is not
+                being seen; width_ng climbing means it IS seen and the width
+                thresholds reject it; skip climbing means two parts are being
+                read as one. */}
+            <div>
+              接受 <b>{stat.gate.accept}</b>
+              <span style={{ marginLeft:10 }}>寬度不符 <b>{stat.gate.width_ng}</b></span>
+              <span style={{ marginLeft:10 }}>間隔太近 <b>{stat.gate.skip}</b></span>
+              <span style={{ marginLeft:10, color:'#888' }}>
+                運行 {Math.floor((stat.up_ms||0)/60000)} 分
+              </span>
+            </div>
+          </div>}
+    </div>
+  );
+
   const [setupEdit, setSetupEdit] = useState({});   // k -> pending value
   const [setupBusy, setSetupBusy] = useState(false);
   const [setupErr,  setSetupErr]  = useState(null);
@@ -1811,7 +1877,7 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
         ? <span style={{ color:'#888' }}>韌體版本查詢中…</span>
         : fwInfo.git
           ? <span>
-              韌體 <code>{fwInfo.git}</code>
+              韌體 {fwInfo.rev ? <b>{fwInfo.rev}</b> : null} <code>{fwInfo.git}</code>
               {fwInfo.build ? <span style={{ color:'#888' }}>{"  建置 " + fwInfo.build}</span> : null}
               {/* A dirty build is NOT the commit it names, so it must not be
                   read as one -- the whole value of the hash is that it can be
@@ -1834,6 +1900,7 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
   let _SIMPLE_CTRL_UI=SIMPLE_CTRL_UI==false?null:
   <>
     {_FW_INFO_UI}
+    {_STAT_UI}
     {/* <Button
       icon={<BulbOutlined />}
         key="Pin2_OUTPUT"
