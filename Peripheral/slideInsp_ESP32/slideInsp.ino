@@ -43,6 +43,21 @@ int I_gate1Pin = 17;
 // (PULLDOWN vs PULLUP) -- whichever ran last is the truth, and this follows it.
 int g_I_gate1Pin_MODE = INPUT_PULLUP;
 
+// Put an output at its INACTIVE level, whatever "inactive" means for it.
+//
+// Every place that touches an output pin outside the firing path wants this
+// and nowhere had it: boot left the pins at the output register's default 0,
+// which is "off" only on an active-HIGH machine. On an active-low one the
+// board came up with its outputs energised and nothing said so.
+//
+// pinMode as well as the level, because the pin may be one that has never
+// been an output -- see the backup channel below.
+static inline void driveInactive(int pin, bool activeHigh)
+{
+  pinMode(pin, OUTPUT);
+  digitalWrite(pin, activeHigh ? LOW : HIGH);
+}
+
 bool O_CameraPin_ON=true;
 bool O_BackLight_ON=true;
 bool O_EM_STOP_ON=true;
@@ -116,14 +131,45 @@ void setMachineSetup(JsonDocument &jdoc)
   JSON_SETIF_ABLE(g_cam_trig_delay,jdoc,"cam_trig_delay");
 
 
-  JSON_SETIF_ABLE(O_CameraPin_ON,jdoc,"O_CameraPin_ON");
-  JSON_SETIF_ABLE(O_BackLight_ON,jdoc,"O_BackLight_ON");
-  JSON_SETIF_ABLE(O_EM_STOP_ON,jdoc,"O_EM_STOP_ON");
+  // MOVING A SIGNAL TO ANOTHER PIN HAS TO MOVE IT, and changing what "on"
+  // means has to be applied to the pin.
+  //
+  // These were plain assignments. Two consequences, and the second is the
+  // expensive one:
+  //
+  //   * the new pin was never pinMode'd, so moving a signal to a pin that
+  //     happened not to be an output ALREADY did nothing at all, silently --
+  //     digitalWrite on a non-output ESP32 pin is a no-op and reports nothing.
+  //     That is the backup channel's entire purpose failing at the moment it
+  //     is needed, which is the worst time to find out.
+  //   * the pin left behind kept whatever level it was last driven to, so a
+  //     channel abandoned while asserted stayed asserted.
+  //
+  // Only on an actual CHANGE. set_setup is pushed on every connect, and
+  // re-driving the outputs unconditionally would switch off a backlight that
+  // BL_ON had deliberately turned on.
+  {
+    const bool camOnPre = O_CameraPin_ON, blOnPre = O_BackLight_ON, emOnPre = O_EM_STOP_ON;
+    JSON_SETIF_ABLE(O_CameraPin_ON,jdoc,"O_CameraPin_ON");
+    JSON_SETIF_ABLE(O_BackLight_ON,jdoc,"O_BackLight_ON");
+    JSON_SETIF_ABLE(O_EM_STOP_ON,jdoc,"O_EM_STOP_ON");
 
+    const int camPre = O_CameraPin, blPre = O_BackLight, emPre = O_EM_STOP;
+    JSON_SETIF_ABLE(O_BackLight,jdoc,"O_BackLight_PIN");
+    JSON_SETIF_ABLE(O_CameraPin,jdoc,"O_CameraPin_PIN");
+    JSON_SETIF_ABLE(O_EM_STOP,jdoc,"O_EM_STOP_PIN");
 
-  JSON_SETIF_ABLE(O_BackLight,jdoc,"O_BackLight_PIN");
-  JSON_SETIF_ABLE(O_CameraPin,jdoc,"O_CameraPin_PIN");
-  JSON_SETIF_ABLE(O_EM_STOP,jdoc,"O_EM_STOP_PIN");
+    // Polarity flipped: the physical level that means "off" flipped with it,
+    // so a pin left alone is now ON. Re-assert off.
+    if(O_CameraPin_ON!=camOnPre) driveInactive(O_CameraPin, O_CameraPin_ON);
+    if(O_BackLight_ON!=blOnPre)  driveInactive(O_BackLight, O_BackLight_ON);
+    if(O_EM_STOP_ON  !=emOnPre)  driveInactive(O_EM_STOP,   O_EM_STOP_ON);
+
+    // Pin moved: turn the old one off, make the new one an output and off.
+    if(O_CameraPin!=camPre){ driveInactive(camPre, O_CameraPin_ON); driveInactive(O_CameraPin, O_CameraPin_ON); }
+    if(O_BackLight!=blPre) { driveInactive(blPre,  O_BackLight_ON); driveInactive(O_BackLight, O_BackLight_ON); }
+    if(O_EM_STOP  !=emPre) { driveInactive(emPre,  O_EM_STOP_ON);   driveInactive(O_EM_STOP,   O_EM_STOP_ON); }
+  }
 
 
   JSON_SETIF_ABLE(I_gate1Pin,jdoc,"I_gate1Pin_PIN");
@@ -475,10 +521,21 @@ void IRAM_ATTR onTimer()
 void setup()
 {
 
-  pinMode(O_CameraPin, OUTPUT);
-  pinMode(O_BackLight, OUTPUT);
-  pinMode(O_EM_STOP, OUTPUT);
-  pinMode(O_BK_PIN, OUTPUT);
+  // ALL FOUR ISOLATED OUTPUTS, OFF, BEFORE ANYTHING ELSE RUNS.
+  //
+  // The board's four isolated channels are GPIO 33/32/25/26 (U$4.X1..X4 on the
+  // schematic, out to JP1). 26 is the spare, kept against one of the other
+  // three losing its driver -- the pin numbers are settable, so a dead channel
+  // is a wiring change and a number, not a new board.
+  //
+  // Driven rather than left floating: a floating isolator input does not have
+  // a defined output, and "off" is the only safe thing to assert on a machine
+  // that has not been told anything yet. The spare has no polarity key of its
+  // own; it takes the one belonging to whatever signal gets moved onto it.
+  driveInactive(O_CameraPin, O_CameraPin_ON);
+  driveInactive(O_BackLight, O_BackLight_ON);
+  driveInactive(O_EM_STOP,   O_EM_STOP_ON);
+  driveInactive(O_BK_PIN,    true);
   
   pinMode(I_gate1Pin, INPUT_PULLUP);
   g_I_gate1Pin_MODE = INPUT_PULLUP;
@@ -514,12 +571,19 @@ void setup()
   timerAlarmWrite(timer, 100, true);
   timerAlarmEnable(timer);
 
-  digitalWrite(O_BackLight, 1);
-  digitalWrite(O_CameraPin, 1);
-  delay(3000);
-  // digitalWrite(O_BackLight, 0);
-  digitalWrite(O_CameraPin, 0);
-  digitalWrite(O_BackLight, 0);
+  // NO BOOT LAMP.
+  //
+  // This used to raise the backlight AND the camera trigger, hold both for
+  // delay(3000), then lower them. Three separate problems: it asserted the
+  // CAMERA TRIGGER for three seconds on every power-up, which the camera is
+  // entitled to act on; it used literal 1/0 and so inverted itself on an
+  // active-low machine, ending boot with both outputs ON and staying there;
+  // and the 3s delay blocked loop() while the UART was already open, so a host
+  // that started talking -- the core reconnecting right after a flash -- piled
+  // up in a 2 KB buffer against a board that was not reading it.
+  //
+  // The outputs are set inactive at the top of setup() and that is the whole
+  // of what boot should do to them (CT 2026-12-08).
 }
 
 
