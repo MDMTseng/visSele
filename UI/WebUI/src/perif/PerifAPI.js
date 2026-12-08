@@ -663,6 +663,29 @@ export class Perif_API_Base {
     });
   }
 
+  // WHICH BUILD IS ON THE CHIP -- on the BASE, because it is not one board's
+  // question.
+  //
+  // It lived on uInsp_ESP32_API, so SLID_API (GenPerif_API -> Perif_API_Base)
+  // did not have it at all: the SLID panel asked and got
+  // "getFwVersion unavailable on this peripheral" from a board whose firmware
+  // answers the command perfectly well. Every peripheral that can be flashed
+  // can be asked what was flashed onto it; a board that does not know the
+  // command simply does not answer, which the callers already treat as "too
+  // old to say".
+  //
+  // git hash and build time are stamped at compile time by tools/fw_version.py
+  // in the board's own project (Peripheral/uInspESP32/, and since 2026-12-08
+  // Peripheral/slideInsp_ESP32/).
+  //
+  // Not the older get_version: that answers on the protocol layer with a
+  // hand-maintained "0.0.1" and identifies the WIRE FORMAT, not the image.
+  //
+  // timeoutMs is worth passing when the answer may legitimately never come:
+  // the default 15s is right for a command that should work, and far too long
+  // to leave a panel blank while deciding a board is simply too old to answer.
+  getFwVersion(timeoutMs) { return this.sendP({ type: 'get_fw_version' }, timeoutMs); }
+
   // ---- PING watchdog ---------------------------------------------------
 
   _armPingTimer() {
@@ -1270,22 +1293,6 @@ export class uInspESP32_API extends Perif_API_Base {
 
   // The enum lives in the firmware, so its text should come from there too.
   getStateNames() { return this.sendP({ type: 'get_state_names' }); }
-
-  // Which build is on the chip -- git hash and build time, stamped at compile
-  // time by tools/fw_version.py in the board's own project
-  // (Peripheral/uInspESP32/ and, since 2026-12-08, Peripheral/slideInsp_ESP32/).
-  //
-  // Not the older get_version: that one answers on the protocol layer with a
-  // hand-maintained "0.0.1" and its own frame type, so it identifies the wire
-  // format, not the image. A board flashed before get_fw_version existed does
-  // not know the command and answers ack:false or nothing -- callers must
-  // treat "no answer" as "firmware too old to say", never as an error worth
-  // showing as a fault.
-  // timeoutMs is worth passing when the answer may legitimately never come:
-  // the default 15s is right for a command that should work, and far too long
-  // to leave a panel blank while deciding that a board is simply too old to
-  // answer. Omitted, it keeps the default.
-  getFwVersion(timeoutMs) { return this.sendP({ type: 'get_fw_version' }, timeoutMs); }
 
   // Promise flavour of get_setup, for callers that need to CONFIRM a write
   // landed rather than fire and hope. Flattened, like machineSetupReSync's
