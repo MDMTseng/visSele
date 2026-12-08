@@ -10,6 +10,10 @@
 extern "C" {
 #endif
 extern const char *const FW_GIT_HASH;
+// A build NUMBER ("r25"): commits that touched this firmware, counted. Says
+// which of two boards is newer, which a hash cannot. Not a semantic version --
+// it claims an order, not a compatibility contract.
+extern const char *const FW_VERSION;
 extern const char *const FW_BUILD_TIME;
 #ifdef __cplusplus
 }

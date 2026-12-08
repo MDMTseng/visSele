@@ -56,6 +56,21 @@ git_hash = _git("rev-parse", "--short=12", "HEAD")
 if _git("status", "--porcelain", "--", ".", default=""):
     git_hash += "-dirty"
 
+# A BUILD NUMBER, because a hash does not say which of two boards is newer.
+#
+# Commits that touched THIS firmware, counted. Automatic and monotonic along
+# the history, so r26 is later work than r25 and nobody has to remember to
+# bump anything -- which is the entire argument. The hand-maintained
+# alternatives in this codebase are the evidence: Data_Layer_Protocol.hpp has
+# said VERSION="0.0.1" since 2021, and the uInspESP32 firmware answers
+# ver="0.0.0 Alpha" after years in production.
+#
+# Scoped to the project directory, so an unrelated WebUI commit does not make
+# the firmware look newer than it is. Not a semantic version and deliberately
+# not shaped like one: it claims an order, not a compatibility contract.
+rev = _git("rev-list", "--count", "HEAD", "--", ".", default="0")
+fw_version = "r" + rev
+
 # Local time, seconds resolution, no timezone suffix: read by a human comparing
 # against a git log line. It is when the image was COMPILED -- firmware cannot
 # know when it will be flashed.
@@ -74,7 +89,8 @@ body = (
     '#include "fw_version.h"\n'
     "const char *const FW_GIT_HASH   = %s;\n"
     "const char *const FW_BUILD_TIME = %s;\n"
-) % (_c_string(git_hash), _c_string(build_time))
+    "const char *const FW_VERSION    = %s;\n"
+) % (_c_string(git_hash), _c_string(build_time), _c_string(fw_version))
 
 old = None
 if os.path.exists(gen_path):
@@ -84,4 +100,4 @@ if old != body:
     with open(gen_path, "w", encoding="utf-8", newline="\n") as fh:
         fh.write(body)
 
-print("fw_version: git %s  built %s" % (git_hash, build_time))
+print("fw_version: %s  git %s  built %s" % (fw_version, git_hash, build_time))

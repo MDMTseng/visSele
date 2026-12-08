@@ -609,6 +609,9 @@ class MData_uInsp:public Data_JsonRaw_Layer
       else if(strcmp(type,"get_fw_version")==0)
       {
         retdoc["type"]="fw_version";
+        // "rev", not "ver": get_setup already answers "ver" with the PROTOCOL
+        // version out of Data_Layer_Protocol.hpp, and the two must not collide.
+        retdoc["rev"]=FW_VERSION;
         retdoc["git"]=FW_GIT_HASH;
         retdoc["build"]=FW_BUILD_TIME;
         doRsp=rspAck=true;
