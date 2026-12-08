@@ -915,7 +915,16 @@ step_release() {
 
   step_web
   step_core full
-  step_launcher_build
+  # NO step_launcher_build HERE.
+  #
+  # It ran on every release and contributed nothing to one: an update package
+  # carries the launcher's JavaScript, which `pack --with-launcher` copies
+  # straight from UI/Launcher/, and it CANNOT carry the Electron binary --
+  # Windows will not overwrite a running image and the launcher is the
+  # process doing the installing. electron-packager's 518 MB output feeds
+  # exactly one thing, the dist pack for a machine that has never had it, so
+  # that is where it is built (see step_dist). Pointed out by the operator
+  # after a release was killed for memory on this 8 GB bench (2026-12-08).
 
   local head_now; head_now="$(git rev-parse HEAD 2>/dev/null)"
   local dirty_now; dirty_now="$(git status --porcelain 2>/dev/null | wc -l)"
@@ -990,6 +999,9 @@ step_dist() {
   # followed by this, for when that is what you meant.
   if [[ "$build" == 1 ]]; then
     step_release "$ver"
+    # release no longer packages the Electron shell; dist is the one thing
+    # that ships it, so dist builds it.
+    step_launcher_build
   else
     say "packaging $ver from what is on disk (--build to build it first)"
   fi
@@ -1373,16 +1385,17 @@ ${B}dev.sh${N} -- build, install and run visSele
                commands existed, only the help did not.
 
       ./dev.sh release [version]
-                               THE ONE TO USE. launcher + core full + web,
-                               then assemble, data_bundle and a full package
-                               into X2Updates                     ${DIM}~3min40s${N}
+                               THE ONE TO USE. core full + web, then
+                               assemble, data_bundle and a full package into
+                               X2Updates. Does NOT repackage the Electron
+                               shell -- no update can carry it    ${DIM}~3min${N}
       ./dev.sh dist [version] [--build]
                                everything a machine that has NEVER had it
                                needs, in one zip: the launcher, a full
                                package, the minimal data and install.ps1.
                                Packages what is on disk -- version defaults
                                to the installed one, like pack. --build runs
-                               release first.                      ${DIM}~1min${N}
+                               release AND launcher_build first.   ${DIM}~1min${N}
       ./dev.sh assemble [version]
                                build export_v2/app/<version> FROM THE BUILD
                                OUTPUTS -- never by copying the last version ${DIM}~90s${N}
