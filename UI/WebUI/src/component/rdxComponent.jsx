@@ -1683,10 +1683,19 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
     { k:'pulse_debounce_low',  label:'去彈跳 低',    unit:'×10us' },
   ];
   const SLID_PIN_FIELDS = [
-    { k:'O_CameraPin_PIN', label:'相機 GPIO',  pol:'O_CameraPin_ON' },
-    { k:'O_BackLight_PIN', label:'背光 GPIO',  pol:'O_BackLight_ON' },
-    { k:'O_EM_STOP_PIN',   label:'急停 GPIO',  pol:'O_EM_STOP_ON' },
-    { k:'I_gate1Pin_PIN',  label:'閘門輸入 GPIO', pol:'I_gate1Pin_ON' },
+    { k:'O_CameraPin_PIN', label:'相機',     pol:'O_CameraPin_ON' },
+    { k:'O_BackLight_PIN', label:'背光',     pol:'O_BackLight_ON' },
+    { k:'O_EM_STOP_PIN',   label:'急停',     pol:'O_EM_STOP_ON' },
+    { k:'I_gate1Pin_PIN',  label:'閘門輸入', pol:'I_gate1Pin_ON', mode:'I_gate1Pin_MODE' },
+  ];
+  // The Arduino pinMode constants, and only the ones that make sense for an
+  // INPUT. OUTPUT (0x03) is deliberately absent: setting the gate input to an
+  // output has no legitimate use and is a foot-gun on a machine whose sensor
+  // is wired to it.
+  const GATE_MODES = [
+    { v:0x01, label:'INPUT' },
+    { v:0x05, label:'INPUT_PULLUP' },
+    { v:0x09, label:'INPUT_PULLDOWN' },
   ];
 
   // MANUAL SHOT: backlight on, trigger, backlight off.
@@ -1835,22 +1844,64 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
             ))}
           </tbody></table>
 
-          <div style={{ fontSize:12, marginTop:4 }}>
-            {SLID_PIN_FIELDS.map((f)=>(
-              <span key={f.k} style={{ marginRight:10, whiteSpace:'nowrap' }}>
-                {f.label} <code>{machineSetup[f.k]!==undefined ? machineSetup[f.k] : '—'}</code>
-                <span style={{ color:'#888' }}>
-                  {machineSetup[f.pol]!==undefined ? (machineSetup[f.pol] ? ' 高有效' : ' 低有效') : ''}
-                </span>
-              </span>
-            ))}
-            <span style={{ marginRight:10 }}>
-              閘門 pinMode <code>{machineSetup['I_gate1Pin_MODE']!==undefined
-                ? machineSetup['I_gate1Pin_MODE'] : '—'}</code>
-            </span>
-            {machineSetup['O_CameraPin_PIN']===undefined
-              ? <Tag color="orange">舊韌體不回報腳位</Tag> : null}
-          </div>
+          {/* COLLAPSED, deliberately.
+              Changing which GPIO drives the backlight is not the same order of
+              action as nudging a timing, and it should not be one tap away on
+              a machine that is running. It was not reachable at all before --
+              the only way to set these was to edit the machine's file by hand
+              -- but "reachable" and "right there" are different things. */}
+          <details data-testid="slid-pin-editor" style={{ marginTop:6, fontSize:12 }}>
+            <summary style={{ cursor:'pointer' }}>
+              腳位與極性(進階)
+              {machineSetup['O_CameraPin_PIN']===undefined
+                ? <Tag color="orange" style={{ marginLeft:6 }}>舊韌體不回報腳位</Tag>
+                : <span style={{ color:'#888', marginLeft:6 }}>
+                    {SLID_PIN_FIELDS.map((f)=>machineSetup[f.k]).join(' / ')}
+                  </span>}
+            </summary>
+            <div style={{ color:'#c60', margin:'4px 0' }}>
+              改這裡會立刻改變板子驅動哪一支腳。產線運轉中不要動。
+            </div>
+            <table style={{ fontSize:12, borderCollapse:'collapse' }}><tbody>
+              {SLID_PIN_FIELDS.map((f)=>(
+                <tr key={f.k}>
+                  <td style={{ padding:'1px 6px 1px 0', whiteSpace:'nowrap' }}>{f.label}</td>
+                  <td style={{ padding:'1px 4px' }}>
+                    GPIO <InputNumber size="small" style={{ width:70 }}
+                      data-testid={'slid-pin-'+f.k}
+                      value={setupVal(f.k)}
+                      onChange={(v)=>setSetupEdit((e)=>({ ...e, [f.k]: v }))} />
+                  </td>
+                  <td style={{ padding:'1px 10px' }}>
+                    {/* A Switch, because the firmware takes these as bool and
+                        JSON_SETIF_ABLE ignores a key whose TYPE does not match
+                        -- silently, with a successful ack. Sending 1/0 here
+                        would report success and change nothing. */}
+                    <Switch size="small"
+                      data-testid={'slid-pol-'+f.pol}
+                      checked={setupVal(f.pol)===true}
+                      onChange={(v)=>setSetupEdit((e)=>({ ...e, [f.pol]: !!v }))} />
+                    <span style={{ marginLeft:4, color:'#888' }}>
+                      {setupVal(f.pol) ? '高有效' : '低有效'}
+                    </span>
+                  </td>
+                  <td style={{ padding:'1px 4px' }}>
+                    {f.mode ? <>pinMode{' '}
+                      <select data-testid={'slid-mode-'+f.mode}
+                        value={setupVal(f.mode) === undefined ? '' : setupVal(f.mode)}
+                        onChange={(e)=>setSetupEdit((ed)=>({ ...ed, [f.mode]: Number(e.target.value) }))}>
+                        {setupVal(f.mode)===undefined ? <option value="">—</option> : null}
+                        {GATE_MODES.map((m)=><option key={m.v} value={m.v}>{m.label}</option>)}
+                      </select></> : null}
+                  </td>
+                  <td style={{ padding:'1px 4px', color:'#c60' }}>
+                    {setupEdit[f.k]!==undefined && setupEdit[f.k]!==machineSetup[f.k]
+                      ? ('板上 ' + machineSetup[f.k]) : ''}
+                  </td>
+                </tr>
+              ))}
+            </tbody></table>
+          </details>
 
           <div style={{ marginTop:6 }}>
             <Button size="small" type="primary" disabled={!setupDirty} loading={setupBusy}
