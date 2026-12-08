@@ -58,7 +58,7 @@ async function renderTools() {
         await withBusy(t.title, async () => {
           const res = await L.runTool(t.name);
           outcome = res.ok
-            ? ['good', t.title + ' 完成', '韌體已寫入。到 uInsp 面板確認韌體版本。']
+            ? ['good', t.title + ' 完成', '韌體已寫入。回到該周邊的面板確認韌體版本。']
             : ['bad', t.title + ' 失敗', res.error || ''];
         });
         } catch (e) {
