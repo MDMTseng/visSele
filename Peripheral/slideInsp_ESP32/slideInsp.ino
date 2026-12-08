@@ -29,6 +29,20 @@ int O_BK_PIN = 26;
 int I_gate1Pin = 17;
 
 
+// WHAT pinMode THE GATE INPUT IS ACTUALLY ON.
+//
+// set_setup accepts "I_gate1Pin_MODE" and passes it straight to pinMode()
+// without keeping it, so the value could be WRITTEN and never read back --
+// get_setup did not report it, and neither does the pin. A setting that cannot
+// be read is a setting nobody can verify, which is the whole reason this
+// machine's panel exists.
+//
+// Assigned at every pinMode() call on this pin, not just in set_setup, so it
+// reports what the pin is on rather than what was last asked for: the gate
+// sense object's constructor and setup() both set it, and they disagree
+// (PULLDOWN vs PULLUP) -- whichever ran last is the truth, and this follows it.
+int g_I_gate1Pin_MODE = INPUT_PULLUP;
+
 bool O_CameraPin_ON=true;
 bool O_BackLight_ON=true;
 bool O_EM_STOP_ON=true;
@@ -62,6 +76,21 @@ void genMachineSetup(JsonDocument &jdoc)
   jdoc["O_BackLight_ON"]=O_BackLight_ON;
   jdoc["O_EM_STOP_ON"]=O_EM_STOP_ON;
   jdoc["I_gate1Pin_ON"]=I_gate1Pin_ON;
+
+  // THE PIN NUMBERS, which set_setup has always accepted and get_setup never
+  // returned. Five keys could be written and not read: the three output pins,
+  // the gate input pin, and its pinMode. So an operator could point the
+  // backlight at a different GPIO and have nothing anywhere confirm it -- the
+  // panel would still show the old wiring, because the panel shows what
+  // get_setup says.
+  //
+  // A value the UI displays has to BE the value in effect. These are reported
+  // for the same reason the polarities above are.
+  jdoc["O_CameraPin_PIN"]=O_CameraPin;
+  jdoc["O_BackLight_PIN"]=O_BackLight;
+  jdoc["O_EM_STOP_PIN"]=O_EM_STOP;
+  jdoc["I_gate1Pin_PIN"]=I_gate1Pin;
+  jdoc["I_gate1Pin_MODE"]=g_I_gate1Pin_MODE;
 
 }
 
@@ -108,7 +137,8 @@ void setMachineSetup(JsonDocument &jdoc)
     if(pinM!=-1)
     {
       
-      pinMode(I_gate1Pin, pinM);  
+      pinMode(I_gate1Pin, pinM);
+      g_I_gate1Pin_MODE = pinM;
       // #define INPUT             0x01
       // #define OUTPUT            0x03 
       // #define PULLUP            0x04
@@ -199,6 +229,7 @@ public:
   {
 
     pinMode(I_gate1Pin, INPUT_PULLDOWN);
+    g_I_gate1Pin_MODE = INPUT_PULLDOWN;
     g1.pin = I_gate1Pin;
     g1.state = GateInfo::INIT;
   }
@@ -434,6 +465,7 @@ void setup()
   pinMode(O_BK_PIN, OUTPUT);
   
   pinMode(I_gate1Pin, INPUT_PULLUP);
+  g_I_gate1Pin_MODE = INPUT_PULLUP;
   // Serial.begin(921600);
   // Enlarge the UART RX ring (default 256 B) BEFORE begin() so a burst from the
   // host isn't dropped while loop() is momentarily busy. 80-byte inspRep msgs ->
