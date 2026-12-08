@@ -499,6 +499,21 @@ export class Perif_API_Base {
       const machInfo = pkts[0].data;
       this.machineSetupUpdate(machInfo, true);
       this.onSetupFileLoaded(machInfo);
+      // AND THEN ASK THE BOARD WHAT IT ACTUALLY HAS.
+      //
+      // This is fired before the CONNECT round trip and resolves whenever the
+      // core answers, so it RACED the resync that CONNECT performs. Both
+      // replace machineSetup outright, and when the file landed second the
+      // panel ended up displaying the host's FILE under the heading 板端設定
+      // -- including, in the case that exposed this, a document written before
+      // the firmware reported its pin numbers, so a board that had just been
+      // flashed still showed "舊韌體不回報腳位".
+      //
+      // Resyncing here makes the order stop mattering: whoever lands last, the
+      // last word is a get_setup, and what is shown is what the board says.
+      // The file is still pushed -- machineSetupUpdate above sends it -- which
+      // is the half of this that was always right.
+      this.machineSetupReSync();
     }).catch((err) => {
       log.info('LoadSettingToMachine>> step3-error', err);
     });
