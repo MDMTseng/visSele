@@ -13,6 +13,7 @@
 #ifdef _WIN32
 
 #include <log_crash.h>
+#include "build_info.h"   /* BUILD_GIT_HASH -- which binary these addresses belong to */
 #include <log_ring.h>
 #include <logctrl.h>
 
@@ -88,9 +89,26 @@ void write_minidump(EXCEPTION_POINTERS *ep) {
         GetLastError() != ERROR_ALREADY_EXISTS)
         dir = base;
 
+    /* THE BUILD GOES IN THE NAME.
+     *
+     * A minidump's addresses mean nothing without the exact binary that
+     * produced them: addr2line against another build does not fail, it
+     * answers plausibly and WRONGLY. So which build a dump belongs to must
+     * not be something somebody reconstructs later.
+     *
+     * It was reconstructible, barely -- the module list carries the exe's
+     * full path, and on a deployed machine that path happens to contain the
+     * version directory. That is a coincidence of the install layout, it
+     * gives a version and not a commit, and it says nothing at all for a
+     * core run out of a build tree.
+     *
+     * BUILD_GIT_HASH carries "-dirty" when the tree had uncommitted changes.
+     * That belongs here too: such a dump cannot be resolved from the commit
+     * it names, and the filename is where somebody will see it. */
     char path[MAX_PATH];
     snprintf(path, sizeof(path),
-             "%s\\insp_crash_%lu_%04d%02d%02d_%02d%02d%02d.dmp", dir, pid,
+             "%s\\insp_crash_%s_%lu_%04d%02d%02d_%02d%02d%02d.dmp",
+             dir, BUILD_GIT_HASH, pid,
              st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
 
     HANDLE hFile = CreateFileA(path, GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
