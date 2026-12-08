@@ -878,7 +878,20 @@ function registerIpc() {
   });
 
   ipcMain.handle('launcher:openFolder', (_e, which) => {
+    // 'crashLog' OPENS A FILE, not a folder, and it is the one thing on this
+    // handler that is not a configured directory.
+    //
+    // The crash banner prints the run log's path. On the machines this runs on
+    // that is a dead end: touch only, no mouse, and selecting a long path out
+    // of a banner to paste into Explorer is not something a person does with a
+    // finger on a production line. So the path becomes a button.
+    //
+    // The path comes from lastExit -- which THIS process produced -- and never
+    // from the renderer, the same rule installFromSource and runTool follow.
+    // shell.openPath on a file hands it to the default text editor, so it is
+    // one tap from "the core died" to the lines that say why.
     const target = which === 'logs' ? cfg.logDir
+                 : which === 'crashLog' ? (lastExit && lastExit.logFile) || null
                  : which === 'apps' ? cfg.appRoot
                  : which === 'working' ? cfg.workingDir
                  : which === 'update' ? cfg.updateSource

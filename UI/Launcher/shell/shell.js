@@ -201,6 +201,20 @@ function banner(level, title, detail) {
 }
 function hideBanner() { $('banner').className = 'banner hidden'; }
 
+// SEVERAL BUTTONS, ONE ROW. actionButton makes a row per call, which stacks
+// them; on a touch screen two full-width rows for two related actions wastes
+// the space the banner has.
+function actionButtons(b, pairs) {
+  const row = el('div', 'actions');
+  for (const [label, fn] of pairs) {
+    const btn = el('button', '', label);
+    btn.onclick = fn;
+    row.appendChild(btn);
+  }
+  b.appendChild(row);
+  return row;
+}
+
 function actionButton(b, label, fn) {
   const btn = el('button', '', label);
   btn.onclick = fn;
@@ -280,6 +294,19 @@ function showReason(reason) {
         b.appendChild(el('div', 'detail',
           '不會自動重啟 —— 核心是判定良品與否的那一環,無聲拉起可能讓不良品流過去。' +
           '請看下方最後的輸出,確認原因之後再按「啟動」。'));
+      }
+      // THE PATH IS NOT AN ANSWER ON A TOUCH SCREEN.
+      //
+      // The banner prints where the log is. These machines have no mouse, and
+      // selecting a long path out of a banner to paste into Explorer is not
+      // something anybody does with a finger while a line is stopped. The file
+      // button opens the log itself, so it is one tap from here to the lines
+      // that say why.
+      if (reason.logFile) {
+        actionButtons(b, [
+          ['開啟這次的日誌', () => L.openFolder('crashLog')],
+          ['開啟日誌資料夾', () => L.openFolder('logs')],
+        ]);
       }
       if (Array.isArray(reason.tail) && reason.tail.length) {
         logEl.replaceChildren();
