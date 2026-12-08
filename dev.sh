@@ -888,9 +888,43 @@ step_release() {
   local ver="${1:-}"
   [[ -n "$ver" ]] || die "which version? ./dev.sh release 2.0.0-rc13 [--delta-from X.zip]"
   shift || true
+  # WHAT WAS COMPILED AND WHAT GETS STAMPED MUST BE THE SAME COMMIT.
+  #
+  # The binaries are built here, at the top; info.json is written minutes
+  # later by step_assemble, from HEAD at THAT moment. Nothing connected the
+  # two, so an edit or a commit made while the build ran produced a package
+  # whose stated commit is not the one its code came from.
+  #
+  # Twice in one day (CT 2026-12-08): once editing firmware mid-build, which
+  # marked a release dirty and cost a rebuild; once writing a document, which
+  # landed as a commit between the compile and the stamp and did NOT get
+  # caught, because docs do not change the binary -- this time. The version
+  # that catches only the expensive case is the version that teaches nothing.
+  #
+  # Checked just before the stamp rather than at the end: the build outputs
+  # are all present by then, so recovering is `./dev.sh assemble` + `pack`,
+  # not another full compile.
+  local head_at_start; head_at_start="$(git rev-parse HEAD 2>/dev/null)"
+  local dirty_at_start; dirty_at_start="$(git status --porcelain 2>/dev/null | wc -l)"
+
   step_web
   step_core full
   step_launcher_build
+
+  local head_now; head_now="$(git rev-parse HEAD 2>/dev/null)"
+  local dirty_now; dirty_now="$(git status --porcelain 2>/dev/null | wc -l)"
+  if [[ "$head_now" != "$head_at_start" ]]; then
+    die "the tree moved while this built -- HEAD was ${head_at_start:0:12}, it is now ${head_now:0:12}.
+    The binaries are from the first; info.json would claim the second.
+    Nothing is lost: the build outputs are on disk. Decide which commit this
+    release IS, check it out, and run:
+        ./dev.sh assemble $ver && ./dev.sh pack $ver --with-launcher"
+  fi
+  if [[ "$dirty_now" != "$dirty_at_start" ]]; then
+    warn "the working tree changed while this built ($dirty_at_start -> $dirty_now uncommitted)"
+    warn "info.json's dirty flag describes the tree NOW, not the one that compiled"
+  fi
+
   step_assemble "$ver"
   step_data_bundle
   step_pack "$ver" --with-launcher "$@"
