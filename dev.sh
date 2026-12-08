@@ -691,6 +691,12 @@ step_assemble() {
   [[ -f "$cw/.dev_fast_build" ]] && die "$cw holds a FAST build -- ./dev.sh core full before a release"
 
   local dest="export_v2/app/$ver"
+  # Where the symbols go instead of onto the machine. Kept per VERSION, because
+  # addr2line against another build does not fail -- it answers plausibly and
+  # wrongly -- and a dump now names its build in its filename.
+  local symdir="export_v2/symbols/$ver"
+  local symn=0
+  rm -rf "$symdir"
   say "assembling $dest from the build outputs (not from a previous version)"
   rm -rf "$dest"
   mkdir -p "$dest/Core" "$dest/scripts" || die "could not create $dest"
@@ -706,12 +712,43 @@ step_assemble() {
     case "$base" in
       sbm_bench*.exe|sbm_scale_probe.exe|.dev_fast_build|crashlog)
         skipped=$((skipped + 1)); continue ;;
+      # DEBUG SYMBOLS DO NOT GO TO A CUSTOMER'S MACHINE.
+      #
+      # They used to, and they earned their place: the drainer finds
+      # visSele.exe.debug beside inspd_log.exe and feeds it to addr2line, which
+      # is why a machine's own crash_<utc>.dump carries function names instead
+      # of bare addresses (inspd_log_main.cpp, a2l_symbol_file).
+      #
+      # The field does not read those. Crashes come back here to be analysed,
+      # and here is where the symbols now live -- see the archive below. What
+      # shipping them actually bought was 2.1 MB of EVERY delta and a map of
+      # the code on every machine we install on.
+      #
+      # Nothing breaks without them: a2l_symbol_file falls back to the stripped
+      # visSele.exe, so the .dump still lists frames, as addresses. The .dmp is
+      # unaffected -- it never needed symbols to be WRITTEN, only to be read,
+      # and reading it was always going to happen here.
+      *.debug)
+        mkdir -p "$symdir" && cp "$f" "$symdir/" || die "could not archive $base"
+        symn=$((symn + 1)); continue ;;
     esac
     cp -r "$f" "$dest/Core/" || die "could not copy $base"
   done
   say "  Core: $(ls "$dest/Core" | wc -l) files from $cw ($skipped bench/dev artefacts left out)"
 
   cp -r "$WEBUI_SRC/dist" "$dest/WebUI" || die "could not copy the WebUI"
+  # AND NEITHER DOES THE SOURCE MAP, for the same reason and more of it.
+  #
+  # index-*.js.map was the single largest file in every delta -- 3.45 MB
+  # compressed of an 8.72 MB delta, larger than the core's symbols -- and a
+  # source map does not merely name things: it reconstructs the original JSX
+  # close to verbatim. It is read only when devtools is open, which on a
+  # production machine is us, here, after the fact.
+  while IFS= read -r m; do
+    [[ -e "$m" ]] || continue
+    mkdir -p "$symdir/WebUI" && mv "$m" "$symdir/WebUI/" || die "could not archive $(basename "$m")"
+    symn=$((symn + 1))
+  done < <(find "$dest/WebUI" -name '*.map' 2>/dev/null)
   cp scripts/boot.js "$dest/scripts/boot.js" || die "no scripts/boot.js in the repo"
   # info.json carries WHAT THIS IS, not just its name.
   #
@@ -766,6 +803,12 @@ INFOJSON
   APP_DIR="export_v2/app/$ver"
   CORE_DEV_MARK="$APP_DIR/Core/.dev_fast_build"
 
+  # SAID OUT LOUD, because a thing that silently does not ship is a thing
+  # somebody will look for on a machine at 2am.
+  if [[ "$symn" -gt 0 ]]; then
+    say "  symbols: $symn file(s) held back to $symdir -- NOT on the machine"
+    say "           a dump names its build; resolve it against this directory"
+  fi
   ok "assembled $ver -- Core, WebUI, scripts/boot.js, info.json"
 }
 
