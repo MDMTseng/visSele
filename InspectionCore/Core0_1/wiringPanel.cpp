@@ -7817,10 +7817,39 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
           LOGF("[crash-test] DELIBERATE CRASH requested over the control "
                "socket, mode=%s -- the core is about to die on purpose",
                (mode && *mode) ? mode : "fpe");
-          // Flush what we can before the process goes: the lines above are the
-          // ones that say this was asked for rather than suffered.
-          log_request_dump();
-          trigger_test_crash((mode && *mode) ? mode : "fpe");
+          // ON A THREAD OF ITS OWN, so it dies the way a real crash dies.
+          //
+          // The first version faulted right here, in the WebSocket callback,
+          // and that is not where real crashes happen. This call chain has
+          // C++ frames on it, and mingw-w64's SEH-based C++ runtime takes the
+          // hardware exception into std::terminate -- terminate_handler,
+          // abort(), exit code 3. The real crash this test exists to stand in
+          // for (camera thread, TriggerMode, 2026-12-08) went the other way:
+          // straight to the SEH unhandled filter, exit 0xC0000094, a minidump
+          // WITH exception pointers. Measured from the field: the test exited
+          // 3. A test that takes a different exit than the thing it imitates
+          // proves the other path works.
+          //
+          // A fresh std::thread has nothing between its entry point and the
+          // fault, which is the shape of the camera thread's crash.
+          //
+          // No pre-crash log_request_dump() any more: the crash path dumps the
+          // ring itself, and an on-demand marker set a microsecond earlier
+          // competes with the crash marker for the drainer's attention.
+          //
+          // This thread then waits instead of replying. The panel reads "no
+          // reply" as success, and the process is gone long before the sleep
+          // ends; if it somehow is not, the reply that follows says so.
+          const std::string m = (mode && *mode) ? mode : "fpe";
+          std::thread([m]() { trigger_test_crash(m.c_str()); }).detach();
+          std::this_thread::sleep_for(std::chrono::seconds(5));
+          LOGE("[crash-test] the crash thread did not take the process down "
+               "within 5 s -- the crash path itself is broken, which is what "
+               "this test is for");
+          cJSON_AddStringToObject(retObj, "type", "crash_test");
+          cJSON_AddNumberToObject(retObj, "ok", 0);
+          cJSON_AddStringToObject(retObj, "err", "process survived the crash thread");
+          session_ACK = true;
         }
       }
       else if (strcmp(cmd_type, "log_dump") == 0)

@@ -565,14 +565,39 @@ function registerIpc() {
       assertShell('collecting a crash bundle');
       const items = [];
       if (lastExit && lastExit.logFile && fs.existsSync(lastExit.logFile)) items.push(lastExit.logFile);
-      const crashDir = cfg.workingDir ? path.join(cfg.workingDir, 'crashlog') : null;
+      // <workingDir>/DATA/crashlog -- not <workingDir>/crashlog.
+      //
+      // The core sets INSP_LOG_DIR to the chdir= argument PLUS "/data"
+      // (main.cpp), and log_crash_win writes to INSP_LOG_DIR/crashlog. The
+      // first version of this looked one level too high, found a stale dump
+      // that happened to be lying there from an older layout, and packed THAT
+      // -- a crash bundle carrying the wrong crash, which is worse than an
+      // empty one because nothing about it looks wrong. Found the first time
+      // it was used for real (SLID007, 2026-12-08).
+      //
+      // Two kinds of file, both wanted. The .dmp minidumps sit at the top of
+      // crashlog; the drainer's text stacks (crash_<utc>.dump, and the on-
+      // demand latest_dump.dump) sit in dated subfolders beneath it. The
+      // minidump is what gets symbolicated; the text stack is what a person
+      // reads first, and carries the ring's last lines.
+      const crashDir = cfg.workingDir ? path.join(cfg.workingDir, 'data', 'crashlog') : null;
+      const newest = (files, n) => files
+        .filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } })
+        .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
+        .slice(0, n);
       if (crashDir && fs.existsSync(crashDir)) {
-        const dumps = fs.readdirSync(crashDir)
-          .map((f) => path.join(crashDir, f))
-          .filter((f) => { try { return fs.statSync(f).isFile(); } catch { return false; } })
-          .sort((a, b) => fs.statSync(b).mtimeMs - fs.statSync(a).mtimeMs)
-          .slice(0, 3);
-        items.push(...dumps);
+        const top = fs.readdirSync(crashDir).map((f) => path.join(crashDir, f));
+        items.push(...newest(top.filter((f) => f.endsWith('.dmp')), 3));
+        const texts = [];
+        for (const d of top) {
+          try {
+            if (!fs.statSync(d).isDirectory()) continue;
+            for (const f of fs.readdirSync(d)) if (f.endsWith('.dump')) texts.push(path.join(d, f));
+          } catch { /* a folder that vanished mid-scan is not worth failing over */ }
+        }
+        items.push(...newest(texts, 3));
+      } else {
+        shellLog(`crash bundle: ${crashDir || '(no working dir)'} does not exist -- no dumps to add`);
       }
       // The version's own info.json: which build, which commit, which release
       // notes. Without it the dump names a hash and nothing says what it was.

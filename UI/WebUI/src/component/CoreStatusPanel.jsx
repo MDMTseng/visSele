@@ -134,6 +134,7 @@ export function CoreStatusPanel({ info, send }) {
   // A box that must be ticked first costs the same deliberate second action
   // and can actually be performed with a finger.
   const [crashArmed, setCrashArmed] = useState(false);
+  const [crashErr, setCrashErr] = useState('');
   const crashTest = () => {
     if (!window.confirm('崩潰測試\n\n這會讓檢測核心立刻當掉,產線會停。\n之後在啟動器畫面可以用「收集崩潰資料」打包帶回。\n\n確定?')) return;
     setCrashState('busy');
@@ -143,6 +144,11 @@ export function CoreStatusPanel({ info, send }) {
       resolve: (pkts) => {
         const ss = pkts.find((p) => p.type === 'SS');
         const d = ss && ss.data;
+        // Whatever the core said, verbatim. It used to assume any error meant
+        // the confirmation string was wrong, and the core can now also answer
+        // "the process survived the crash thread" -- which is the one reply
+        // that means the crash path itself is broken.
+        setCrashErr(d && d.err ? String(d.err) : '');
         setCrashState(d && d.err ? 'refused' : 'nocrash');
       },
       reject: () => setCrashState('done'),
@@ -351,7 +357,7 @@ export function CoreStatusPanel({ info, send }) {
           {crashState === 'done' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
             核心已當掉 —— 到啟動器畫面按「收集崩潰資料」打包</span>}
           {crashState === 'refused' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
-            核心拒絕(確認字串不符)</span>}
+            核心回覆:{crashErr || '(無說明)'}</span>}
           {crashState === 'nocrash' && <span style={{ marginLeft: 10, color: '#cf1322' }}>
             核心回了 ACK 卻沒當掉 —— 這一版不支援這個指令</span>}
           <div style={{ fontSize: 12, color: '#888', marginTop: 6, lineHeight: 1.7 }}>
