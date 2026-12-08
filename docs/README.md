@@ -55,6 +55,7 @@ Core0_1 ↔ uInspESP32 走 **USB serial 230400**,核心的周邊 console 在 **4
 
 | 你要做的事 | 讀這個 | 狀態 |
 |---|---|---|
+| **依程式碼校準的四份子系統參考:核心 / WebUI / 啟動器與發布管線 / 韌體** | `docs/reference/README.md` → `CORE0_1.md`、`WEBUI.md`、`LAUNCHER.md`、`PERIPHERALS.md` | **2026-12-08,最新;與下列舊文件衝突時以這組為準**;每份附過時聲明與已確認問題表 |
 | **新 agent 接手整個系統:架構、五層、埠位、陷阱、過時登記簿** | `docs/SYSTEM_OVERVIEW.md` | **2026-08-27 校準,從這裡開始** |
 | 三方邊界合約(BPG 封包表、uInsp 狀態碼、跑產不干擾矩陣) | `docs/SYSTEM_MAP.md` | 2026-08-18;合約仍最完整,**但行號與埠位已失效** — 先讀 SYSTEM_OVERVIEW §8 |
 | **接手 Core0_1:現在做到哪、下一步、哪些會誤導你** | `InspectionCore/docs/HANDOVER_2026-08-26c.md` → `_26b` → `_26` | **最新,2026-08-27**;三份接續,c 最新。`HANDOVER_2026-08-18.md` 是上一輪的地圖 |
