@@ -1374,6 +1374,33 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
   const [SLID_api, set_SLID_api] = useState(undefined);
   const [_UPDATE_, set_update] = useState(0);
   const [commDiag, setCommDiag] = useState(null);   // peripheral comm-latency probe result
+  // WHICH FIRMWARE IS ON THIS BOARD.
+  //
+  // undefined = not asked yet, {loading} = asking, {git,build} = it said,
+  // {legacy:true} = it did not, which is itself the answer: get_fw_version was
+  // added to the SLID firmware on 2026-12-08, so silence means older than that
+  // and the build can only be known from flashing records.
+  //
+  // Three seconds, not the 15s default: a board that is going to answer
+  // answers in milliseconds, and the whole point of asking is to not leave the
+  // operator looking at a blank line while a timeout runs down.
+  const [fwInfo, setFwInfo] = useState(undefined);
+  const queryFw = () => {
+    setFwInfo({ loading:true });
+    ACT_WS_GET_OBJ((api)=>{
+      if(!api || typeof api.getFwVersion!=="function"){
+        setFwInfo({ error:"getFwVersion unavailable on this peripheral" }); return;
+      }
+      Promise.resolve(api.getFwVersion(3000))
+        .then((r)=>{
+          const git = r && (r.git || (r.data && r.data.git));
+          const build = r && (r.build || (r.data && r.data.build));
+          if(git) setFwInfo({ git, build });
+          else    setFwInfo({ legacy:true });   // answered, but without the keys
+        })
+        .catch(()=> setFwInfo({ legacy:true })); // no reply = too old to say
+    });
+  };
 
   // Run the round-trip latency probe against the peripheral and surface the
   // stats in the modal, so field comm-delay can be measured + reported.
@@ -1423,6 +1450,11 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
         })
       }
   },[])
+
+  // Asked once when the peripheral becomes available, and again only when the
+  // operator presses the button -- it is a constant for as long as the board
+  // is powered, so polling it would be noise on a link that carries verdicts.
+  useEffect(()=>{ if(SLID_api!==undefined && fwInfo===undefined) queryFw(); },[SLID_api]);
 
   function update_EM_Stop_Rule(rulelet)
   {
@@ -1626,8 +1658,40 @@ export function SLID_UI({SIMPLE_CTRL_UI=false,UI_EM_STOP_BRIF_INFO_UI=false,UI_E
     </>
 
   }
+  // Shown FIRST, because it is the thing that decides whether anything else on
+  // this panel is describing the firmware you think it is.
+  const _FW_INFO_UI = (
+    <div data-testid="slid-fw-info"
+         data-git={fwInfo && fwInfo.git}
+         data-legacy={fwInfo && fwInfo.legacy ? "1" : undefined}
+         style={{ fontSize:12, marginBottom:6 }}>
+      {fwInfo===undefined || (fwInfo && fwInfo.loading)
+        ? <span style={{ color:'#888' }}>韌體版本查詢中…</span>
+        : fwInfo.git
+          ? <span>
+              韌體 <code>{fwInfo.git}</code>
+              {fwInfo.build ? <span style={{ color:'#888' }}>{"  建置 " + fwInfo.build}</span> : null}
+              {/* A dirty build is NOT the commit it names, so it must not be
+                  read as one -- the whole value of the hash is that it can be
+                  looked up. */}
+              {String(fwInfo.git).endsWith('-dirty')
+                ? <Tag color="orange" style={{ marginLeft:6 }}>未提交的改動,不等於這個 commit</Tag>
+                : null}
+            </span>
+          : fwInfo.legacy
+            ? <span>
+                <Tag color="orange">舊韌體</Tag>
+                答不出版本(版本查詢 2026-12-08 才加入)—— 板子上是哪一版只能看燒錄紀錄
+              </span>
+            : <span style={{ color:'#c33' }}>{"韌體版本查詢失敗: " + fwInfo.error}</span>}
+      <Button size="small" type="link" data-testid="slid-fw-refresh"
+        onClick={queryFw} style={{ padding:'0 4px' }}>重新查詢</Button>
+    </div>
+  );
+
   let _SIMPLE_CTRL_UI=SIMPLE_CTRL_UI==false?null:
   <>
+    {_FW_INFO_UI}
     {/* <Button
       icon={<BulbOutlined />}
         key="Pin2_OUTPUT"
