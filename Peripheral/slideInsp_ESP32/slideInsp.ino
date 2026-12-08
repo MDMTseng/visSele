@@ -176,6 +176,20 @@ class oneGateSense
 public:
 
   unsigned long skipPulseCount = 0;
+  // WHAT THE SENSOR IS DOING, countable.
+  //
+  // skipPulseCount already existed and was only ever printed to a debug
+  // serial nobody can read while the core owns the port. These two complete
+  // the picture, because the three outcomes answer different questions during
+  // a bring-up: accepted = the machine saw a part and fired; width_ng = the
+  // sensor triggered but the pulse was outside pulse_width_min/max, so the
+  // part or the threshold is wrong; skip = it came too soon after the last
+  // one (pulse_sep_min), so two parts were read as one.
+  //
+  // Without them, "the sensor is not working" and "the sensor works and the
+  // filter is rejecting everything" look identical from outside the box.
+  unsigned long acceptPulseCount = 0;
+  unsigned long widthNgPulseCount = 0;
   uint32_t preAcceptedPulse=0;
   typedef struct GateInfo
   {
@@ -278,6 +292,7 @@ public:
         bool accpeted=diff>g_pulse_sep_min;
         if(accpeted)
         {
+          acceptPulseCount++;
           preAcceptedPulse=plInfo.gate_pulse;
           uint32_t targetOffset=1;//;
           int flashOffset=g_flash_trig_delay;//esp:150(10us?)
@@ -427,6 +442,7 @@ public:
         }
         else
         {
+          widthNgPulseCount++;
           //skip the pulse : the pulse width is not in the valid range
           //this might be caused by too large object > typ:2cm
           //or there are multiple objects too close to each other
@@ -595,6 +611,49 @@ class MData_uInsp:public Data_JsonRaw_Layer
         retdoc["type"]="fw_version";
         retdoc["git"]=FW_GIT_HASH;
         retdoc["build"]=FW_BUILD_TIME;
+        doRsp=rspAck=true;
+      }
+      // IS THE SENSOR SEEING ANYTHING, AND ARE THE OUTPUTS MOVING.
+      //
+      // Until this existed there was no answer from outside the box. Setting
+      // a machine up, "the gate sensor is not working" and "the sensor works
+      // and the width filter rejects every pulse" presented identically: no
+      // parts, no triggers, nothing said. The only instrument was a meter on
+      // the pin.
+      //
+      // Everything here is READ ONLY and already exists -- three counters and
+      // four pin levels. It starts nothing, changes nothing, and is safe to
+      // poll while the machine runs.
+      //
+      // di/do are read with digitalRead on the real pins rather than from the
+      // variables that drove them: a variable says what was ASKED for, the pad
+      // says what is there, and the whole point is to find wiring that
+      // disagrees with the configuration.
+      else if(strcmp(type,"get_running_stat")==0)
+      {
+        retdoc["type"]="running_stat";
+        retdoc["up_ms"]=(uint32_t)millis();
+
+        JsonObject g=retdoc.createNestedObject("gate");
+        g["accept"]=oGS.acceptPulseCount;     // saw a part, fired the camera
+        g["width_ng"]=oGS.widthNgPulseCount;  // pulse outside pulse_width_min/max
+        g["skip"]=oGS.skipPulseCount;         // closer than pulse_sep_min to the last
+        g["state"]=(int)oGS.g1.state;
+        g["last_pulse"]=oGS.preAcceptedPulse;
+
+        // The gate input, raw and as the configuration reads it. Both, because
+        // a polarity set the wrong way round is exactly the fault this is for,
+        // and it is invisible if only the interpreted value is shown.
+        int gateRaw=digitalRead(I_gate1Pin);
+        JsonObject di=retdoc.createNestedObject("di");
+        di["gate1"]=gateRaw;
+        di["gate1_active"]=(gateRaw==(I_gate1Pin_ON?1:0));
+
+        JsonObject dout=retdoc.createNestedObject("do");
+        dout["cam"]=digitalRead(O_CameraPin);
+        dout["backlight"]=digitalRead(O_BackLight);
+        dout["em_stop"]=digitalRead(O_EM_STOP);
+
         doRsp=rspAck=true;
       }
       else if(strcmp(type,"get_setup")==0)
