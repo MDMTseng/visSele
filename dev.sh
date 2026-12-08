@@ -583,7 +583,7 @@ TOOLJSON
 setlocal
 cd /d "%~dp0"
 echo.
-echo  uInspESP32 flash -- close the app FIRST, the core holds the serial port.
+echo  @FWNAME@ flash -- close the app FIRST, the core holds the serial port.
 echo.
 set PORT=%1
 if "%PORT%"=="" (
@@ -600,10 +600,15 @@ echo  Port: %PORT%
 esptool.exe --chip esp32 --port %PORT% --baud 921600 write_flash 0x0 merged_flash.bin
 if errorlevel 1 ( echo. & echo  FLASH FAILED -- is the app still running? & pause & exit /b 1 )
 echo.
-echo  Done. Check the version in the uInsp panel; re-push the machine config if
+echo  Done. Check the board answers in the app; re-push the machine config if
 echo  it came back on compiled defaults (see FLASH.md).
 pause
 BAT
+  # The heredoc is quoted so the .bat keeps its %VARS%; the one thing that has
+  # to differ per target is substituted after. It said "uInspESP32 flash" while
+  # flashing a SLID board, which is the wrong thing to read on a screen when
+  # there are thirteen machines and two kinds of board.
+  sed -i "s/@FWNAME@/$fwOut/" "$out/flash.bat" || die "flash.bat naming failed"
   unix2dos -q "$out/flash.bat" 2>/dev/null || true
 
   sed -e "s/@SHA@/$sha$dirty/" -e "s/@BUILT@/$built/" \
