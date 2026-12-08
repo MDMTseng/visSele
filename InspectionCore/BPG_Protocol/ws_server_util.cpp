@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <string.h>
 #include <stdio.h>
+#include <stdlib.h>   // getenv -- INSP_WS_BIND_ANY
 
 // WINSOCK DOES NOT USE errno.
 //
@@ -92,11 +93,38 @@ ws_server::ws_server(int port, ws_protocol_callback *cb) : ws_protocol_callback(
 #endif
 #endif
 
+  // LOOPBACK, NOT INADDR_ANY.
+  //
+  // This server is the core's (4090) and the log drainer's (4091), and both
+  // are spoken to by a WebUI running on the same machine. Bound to every
+  // interface, two things followed:
+  //
+  //   * Windows asked, on first run, whether "vissele" may use public and
+  //     private networks -- a firewall prompt on a production machine, for a
+  //     reach nobody used. Reported from the field 2026-12-08.
+  //   * Every other computer on the factory LAN could open a socket to the
+  //     core, whose handshake has no Origin check and whose command set
+  //     includes things that change settings and stop the line.
+  //
+  // Confirmed with the operator before changing it: no other computer
+  // connects to these ports. The control port (4098) was already loopback.
+  //
+  // INSP_WS_BIND_ANY=1 restores the old behaviour, so a genuine need for
+  // remote access -- a remote diagnosis session, a second screen -- is an
+  // environment variable and a restart, not a rebuild. Said in the log when
+  // it is in effect, because a machine quietly listening on the network
+  // again is exactly what this change exists to prevent.
+  const char *bind_any = getenv("INSP_WS_BIND_ANY");
+  const bool any = (bind_any != NULL && bind_any[0] == '1');
+
   struct sockaddr_in local;
   memset(&local, 0, sizeof(local));
   local.sin_family = AF_INET;
-  local.sin_addr.s_addr = INADDR_ANY;
+  local.sin_addr.s_addr = any ? INADDR_ANY : htonl(INADDR_LOOPBACK);
   local.sin_port = htons(port);
+  if (any)
+    LOGW("ws server port %d: INSP_WS_BIND_ANY=1 -- listening on ALL interfaces, "
+         "reachable from the network", port);
 
   if (bind(listenSocket, (struct sockaddr *)&local, sizeof(local)) < 0)
   {
