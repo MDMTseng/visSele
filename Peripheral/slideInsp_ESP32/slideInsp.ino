@@ -1,5 +1,6 @@
 
 #include "main.hpp"
+#include "fw_version.h"   // FW_GIT_HASH / FW_BUILD_TIME, generated at build time
 
 
 #include <Data_Layer_Protocol.hpp>
@@ -542,6 +543,26 @@ class MData_uInsp:public Data_JsonRaw_Layer
       else if(strcmp(type,"PING")==0)
       {
         retdoc["type"]="PONG"; 
+        doRsp=rspAck=true;
+      }
+      // WHICH IMAGE IS ON THIS CHIP -- askable, because nothing else asks.
+      //
+      // The git hash and build time also ride in the JsonRaw version
+      // handshake, but that handshake is DEAD on both sides: this firmware
+      // never calls ask_JsonRaw_version(), and the core's call is commented
+      // out. Data in a message nobody sends answers no questions.
+      //
+      // Same name and same shape as uInspESP32's, so one host, one panel and
+      // one tool can ask either board without knowing which it is talking to.
+      //
+      // Deliberately NOT the hand-maintained VERSION ("0.0.1", unchanged since
+      // 2021): that is the PROTOCOL. These name the IMAGE, and a "-dirty"
+      // suffix means it is not the commit it claims.
+      else if(strcmp(type,"get_fw_version")==0)
+      {
+        retdoc["type"]="fw_version";
+        retdoc["git"]=FW_GIT_HASH;
+        retdoc["build"]=FW_BUILD_TIME;
         doRsp=rspAck=true;
       }
       else if(strcmp(type,"get_setup")==0)
