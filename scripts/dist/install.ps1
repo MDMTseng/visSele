@@ -122,7 +122,10 @@ if ($already -and $already -ne $dstMachine -and -not $Force) {
   $cfg['workingDir']   = $dstMachine
   $cfg['updateSource'] = $dstUpdates
   $tmp = "$cfgFile.tmp"
-  ($cfg | ConvertTo-Json -Depth 5) | Set-Content -Path $tmp -Encoding UTF8
+  # Not Set-Content -Encoding UTF8: in Windows PowerShell 5.1, the one every
+  # machine has, that writes a byte order mark and JSON.parse refuses it.
+  [IO.File]::WriteAllText($tmp, ($cfg | ConvertTo-Json -Depth 5),
+                          (New-Object System.Text.UTF8Encoding($false)))
   Move-Item $tmp $cfgFile -Force
   Good "launcher.json written -- $cfgFile"
 }

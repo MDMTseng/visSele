@@ -95,7 +95,7 @@ SLID 完全沒有)、版本回報方式。`PERIPHERALS.md` §1 有對照表。
 
 | # | 問題 | 位置 | 後果 |
 |---|---|---|---|
-| 1 | `install.ps1` 用 `Set-Content -Encoding UTF8`,在 Windows PowerShell 5.1 寫出 BOM;`config.js` 直接 `JSON.parse` | `scripts/dist/install.ps1:125`、`UI/Launcher/src/config.js:169` | 新機器裝完,啟動器忽略整份設定,三個路徑回預設 |
+| 1 | **已修(2026-12-10)** `install.ps1` 用 `Set-Content -Encoding UTF8`,在 Windows PowerShell 5.1 寫出 BOM;`config.js` 直接 `JSON.parse` | `scripts/dist/install.ps1:125`、`UI/Launcher/src/config.js:169` | 新機器裝完,啟動器忽略整份設定,三個路徑回預設 |
 | 2 | SLID 面板「套用」後只在 `refreshSetup` 存在時重讀,而它只在 `uInspESP32_API` | `rdxComponent.jsx:1811`、`PerifAPI.js:1095` | 畫面顯示輸入值,不是板子接受的值 |
 | 3 | `launcher:updateCheck` 回傳沒有 `pending`,`UpdateNotice` 判定回覆無效後永久停用 | `UI/Launcher/main.js:741-755`、`UpdateNotice.jsx:31-34` | app 內「有新版本」提示自 2026-09-15 起不會出現 |
 | 4 | **已修(2026-12-10)** 「設為現行」(`selectVersion`)和來源表「安裝」(`installFromSource`)不跑 postinstall | `main.js:663-672`、`:871` | 包裡的啟動器 JS 不更新,也不留紀錄 |
