@@ -451,19 +451,21 @@ function wireSupervisor() {
 function assertShell(action) {
   if (uiState !== 'shell') throw new Error(`${action} is only available from the launcher screen`);
 }
-// CHANGING WHAT RUNS NEEDS THE WORD.
+// CHANGING WHAT RUNS NEEDS THREE DELIBERATE TAPS.
 //
-// Not security -- it is a shared word, it is in this file, and anyone who can
-// reach the launcher screen can read it. It is a SPEED BUMP, and what it is
-// for is the accidental change: the version list sits next to the log on a
-// touchscreen, every row has a button, and 'set as current' one row off is a
-// machine running the wrong recipe tomorrow morning with nobody aware it
-// moved. Typing something is enough to make that a decision instead of a slip.
+// Not security. It is a SPEED BUMP, and what it is for is the accidental
+// change: the version list sits next to the log on a touchscreen, every row
+// has a button, and 'set as current' one row off is a machine running the
+// wrong version tomorrow morning with nobody aware it moved.
+//
+// It used to be a typed password. These machines are touch only, so that
+// meant an on-screen keyboard to do something the operator was allowed to do
+// anyway. The shell now asks for three taps on a button that moves each time
+// (withUnlock in shell.js): a double tap or a resting hand cannot finish it.
 //
 // Per launcher run, not per action. Asking again for the second click in a
-// sequence the operator is plainly in the middle of just trains them to type
-// it without reading, which is how a speed bump stops being one.
-const UNLOCK_WORD = 'xception';
+// sequence the operator is plainly in the middle of just trains them to do it
+// without reading, which is how a speed bump stops being one.
 let unlocked = false;
 // Checked AFTER the state guards, never before. The smoke test caught this:
 // selecting a missing version answered 'locked' instead of saying the version
@@ -663,8 +665,8 @@ function registerIpc() {
   ipcMain.handle('launcher:selectVersion', (_e, version) => {
     assertShell('selecting a version');
     // Before the bump, so a broken version says it is broken. Asking for a
-    // password and THEN reporting that the version was never installable is
-    // two wrong impressions in a row.
+    // confirmation and THEN reporting that the version was never installable
+    // is two wrong impressions in a row.
     const v = apps.validate(version);
     if (!v.ok) throw new Error(`${version} is incomplete: missing ${v.missing.join(', ')}`);
     assertStopped('changing version');
@@ -827,11 +829,9 @@ function registerIpc() {
   // Per launcher run. Nothing persists it, so closing the launcher relocks --
   // which is the right lifetime for a bump whose whole job is to make a click
   // deliberate, and it means an unattended machine does not sit unlocked.
-  ipcMain.handle('launcher:unlock', async (_e, word) => {
+  // The taps are counted in the shell; this only records that they happened.
+  ipcMain.handle('launcher:unlock', async () => {
     assertShell('unlocking');
-    if (String(word || '').trim().toLowerCase() !== UNLOCK_WORD) {
-      return { ok: false, error: '密碼不對' };
-    }
     unlocked = true;
     shellLog('已解鎖 -- 這次啟動期間可以安裝與切換版本');
     return { ok: true };

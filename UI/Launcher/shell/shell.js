@@ -442,29 +442,65 @@ function renderPlan(st) {
 //
 // Unlocking lasts the launcher run, so a sequence -- install, then select --
 // asks once. Closing the launcher relocks.
+//
+// The prompt is three taps on a button that moves after each one. No typing:
+// these machines have no keyboard. The moving is what makes it deliberate --
+// tapping the same spot three times does nothing after the first.
+const UNLOCK_TAPS = 3;
+const UNLOCK_GRID = 3;   // the pad is GRID x GRID cells
 let unlockedNow = false;
+
+// A cell in a different row AND column from the last one, so consecutive
+// positions are never adjacent side by side and a double tap always misses.
+function nextUnlockCell(prev) {
+  const cells = [];
+  for (let r = 0; r < UNLOCK_GRID; r++) {
+    for (let c = 0; c < UNLOCK_GRID; c++) {
+      if (!prev || (r !== prev.r && c !== prev.c)) cells.push({ r, c });
+    }
+  }
+  return cells[Math.floor(Math.random() * cells.length)];
+}
+
 function withUnlock(what, run) {
   if (unlockedNow) return run();
-  return new Promise((resolve) => {
-    let word = '';
-    openModal('需要密碼', (b) => {
+  return new Promise((resolve, reject) => {
+    let count = 0;
+    let cell = null;
+    const btn = el('button', 'primary unlockBtn');
+    const place = () => {
+      cell = nextUnlockCell(cell);
+      btn.style.gridRow = String(cell.r + 1);
+      btn.style.gridColumn = String(cell.c + 1);
+      btn.textContent = `確認 ${count + 1}/${UNLOCK_TAPS}`;
+    };
+    btn.onclick = () => {
+      count += 1;
+      if (count < UNLOCK_TAPS) { place(); return; }
+      btn.disabled = true;
+      finish().catch(reject);
+    };
+    openModal('請連點三次確認', (b) => {
       b.appendChild(el('div', 'note', `${what} 會改變下次啟動執行的版本。`));
-      b.appendChild(el('div', 'note', '這只是防止誤觸,不是安全機制。'));
-      const inp = document.createElement('input');
-      inp.type = 'password';
-      inp.className = 'modalInput';
-      inp.placeholder = '密碼';
-      inp.oninput = () => { word = inp.value; };
-      inp.onkeydown = (e) => { if (e.key === 'Enter') go(); };
-      b.appendChild(inp);
-      setTimeout(() => inp.focus(), 0);
+      b.appendChild(el('div', 'note', '按鈕每按一次會換位置,按滿三次才會執行。'));
+      const pad = el('div', 'unlockPad');
+      pad.appendChild(btn);
+      b.appendChild(pad);
     }, [
       { label: '取消', onClick: () => { closeModal(); resolve(undefined); } },
-      { label: '確定', primary: true, onClick: () => go() },
     ]);
-    async function go() {
-      const r = await L.unlock(word);
-      if (!r.ok) { appendLog(r.error || '密碼不對', 'err'); return; }
+    // A tap that misses must not dismiss the question; 取消 is how to leave.
+    document.getElementById('modal').onclick = null;
+    place();
+    async function finish() {
+      try {
+        await L.unlock();
+      } catch (e) {
+        closeModal();
+        appendLog('解鎖失敗:' + ((e && e.message) || e), 'err');
+        resolve(undefined);
+        return;
+      }
       unlockedNow = true;
       closeModal();
       resolve(await run());

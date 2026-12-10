@@ -50,7 +50,7 @@ contextBridge.exposeInMainWorld('launcher', {
   pickAppRoot: () => ipcRenderer.invoke('launcher:pickAppRoot'),
   pickWorkingDir: () => ipcRenderer.invoke('launcher:pickWorkingDir'),
   pickUpdateSource: () => ipcRenderer.invoke('launcher:pickUpdateSource'),
-  unlock: (word) => ipcRenderer.invoke('launcher:unlock', word),
+  unlock: () => ipcRenderer.invoke('launcher:unlock'),
   setCheckUpdates: (on) => ipcRenderer.invoke('launcher:setCheckUpdates', on),
   retrySetup: (v) => ipcRenderer.invoke('launcher:retrySetup', v),
   setSkipped: (v, on) => ipcRenderer.invoke('launcher:setSkipped', v, on),

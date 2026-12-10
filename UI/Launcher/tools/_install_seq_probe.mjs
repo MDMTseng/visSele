@@ -41,7 +41,7 @@ const out = await win.evaluate(async () => {
     } catch (e) { say.push(`${name} (${Date.now() - t0} ms) THREW: ${e.message}`); return null; }
   };
   const offer = await step('updateOffer', () => L.updateOffer());
-  await step('unlock', () => L.unlock('xception'));
+  await step('unlock', () => L.unlock());
   const r = await step('installFromSource', () => L.installFromSource(offer && offer.file));
   say.push(`>>> shell would ${r === undefined ? 'RETURN SILENTLY (r undefined)'
             : !r.ok ? 'log 安裝失敗' : 'go on to retrySetup'}`);

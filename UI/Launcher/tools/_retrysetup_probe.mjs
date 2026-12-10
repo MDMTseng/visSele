@@ -28,7 +28,7 @@ await new Promise((r) => setTimeout(r, 2500));
 const out = await win.evaluate(async () => {
   const say = [];
   try {
-    const u = await window.launcher.unlock('xception');
+    const u = await window.launcher.unlock();
     say.push('unlock -> ' + JSON.stringify(u));
   } catch (e) { say.push('unlock THREW: ' + e.message); }
 

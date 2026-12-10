@@ -215,13 +215,15 @@ pre#log .lnc { color: var(--accent); }
   padding: 12px 20px 16px; display: flex; gap: 10px; justify-content: flex-end;
   border-top: 1px solid var(--line);
 }
-.modalInput {
-  width: 100%; box-sizing: border-box; margin-top: 12px; padding: 9px 11px;
-  font-size: 16px; font-family: var(--mono);
-  background: #10141a; color: var(--ink);
-  border: 1px solid var(--line); border-radius: 4px;
+/* Three-tap confirmation. Fixed cells, so the pad does not resize as the
+   button moves, and targets large enough for a gloved finger. */
+.unlockPad {
+  margin-top: 14px; display: grid; gap: 8px;
+  grid-template-columns: repeat(3, 1fr); grid-template-rows: repeat(3, 64px);
+  background: #10141a; border: 1px solid var(--line); border-radius: 4px;
+  padding: 8px;
 }
-.modalInput:focus { outline: none; border-color: var(--accent); }
+.unlockBtn { width: 100%; height: 100%; font-size: 16px; touch-action: manipulation; }
 
 /* --- the busy cover ------------------------------------------------------ */
 /* Above the splash (90): an install can be started from the shell, so this has

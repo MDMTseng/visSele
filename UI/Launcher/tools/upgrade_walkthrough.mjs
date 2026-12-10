@@ -125,14 +125,11 @@ async function main() {
   await sleep(600);
   await shot(win, 'unlock-prompt');
 
-  // The speed bump. Type the word the way an operator does.
-  await win.evaluate(() => {
-    const i = document.querySelector('#modal input[type=password]');
-    if (i) { i.value = 'xception'; i.dispatchEvent(new Event('input', { bubbles: true })); }
-    else throw new Error('unlock field not found');
-  });
-  await shot(win, 'unlock-typed');
-  await tap(win, '確定');
+  // The speed bump: three taps on a button that moves after each one.
+  for (let i = 0; i < 3; i++) {
+    await win.locator('#modal .unlockBtn').click();
+    await shot(win, `unlock-tap-${i + 1}`);
+  }
 
   // Verifying 300 SHA256s over 275 MB is not instant.
   for (let i = 0; i < 40; i++) {

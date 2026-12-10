@@ -383,7 +383,7 @@ InspectionCore/Core0_1/data/sync/DEV/X2Updates/
 | `啟動` | `launcher:startCore`;core 在跑或沒有 plan 時 disabled。按下會清空 log。 |
 | `停止` | `launcher:stopCore`;回報「已停止」或「未在期限內結束,已強制終止」。 |
 | `開啟日誌資料夾` | `openFolder('logs')`。 |
-| `崩潰測試` | `window.confirm` 後 `launcher:crashTest('fpe')`;主行程停 core(若在跑)、設 `crashTestOnce`、`startCore()`。core 以 `--crash-test fpe` 啟動並故意死掉(`main.js:539-551`)。**不需要解鎖密碼**,只需在 shell 狀態。允許的 mode:`segv/wild/abort/fpe/throw`,其他一律變 `fpe`。 |
+| `崩潰測試` | `window.confirm` 後 `launcher:crashTest('fpe')`;主行程停 core(若在跑)、設 `crashTestOnce`、`startCore()`。core 以 `--crash-test fpe` 啟動並故意死掉(`main.js:539-551`)。**不需要三連點確認**,只需在 shell 狀態。允許的 mode:`segv/wild/abort/fpe/throw`,其他一律變 `fpe`。 |
 
 **版本**(`shell/shell.js:689-773`):每個已安裝版本一列 + 標籤 + 備註(缺少的檔案、info.json 版本不符、已驗證時數、安裝時間)。動作:`重試安裝後作業`(只在有非 refused 的失敗紀錄時)、`設為現行`。下方 `安裝更新包…`(`launcher:chooseAndInstall`,檔案對話框選 zip)。core 在跑時全部 disabled。
 
@@ -420,11 +420,13 @@ InspectionCore/Core0_1/data/sync/DEV/X2Updates/
 
 同時把 exit 帶來的最後 200 行貼進 log 區。注意:`refresh()` 只要 `st.lastExit` 存在就每 5 秒重畫這個橫幅(`shell/shell.js:825`),直到下一次 `startCore` 把 `lastExit` 清掉(`main.js:632`)。正常「停止」也會出現這三個按鈕。
 
-### 8.5 密碼(speed bump)
+### 8.5 三連點確認(speed bump)
 
-`UNLOCK_WORD = 'xception'`(`main.js:466`),明寫在原始碼裡:**不是安全機制**,是防誤觸(`main.js:454-465`)。每次啟動器執行期間解鎖一次,關掉啟動器即重新上鎖;解鎖狀態不持久。需要解鎖的:`selectVersion`、`chooseAndInstall`、`installFromSource`、`retrySetup`。**不需要**的:`crashTest`、`runTool`、`setCheckUpdates`、`setSkipped`、`pick*` 路徑、`updateApply`。解鎖檢查放在狀態檢查**之後**,好讓「版本不完整」之類的真錯誤先被說出來(`main.js:468-472`)。
+**不是安全機制**,是防誤觸。2026-12-10 起取代原本的密碼 `xception`(rc24 以前的啟動器仍是密碼):觸控機台沒有鍵盤。
 
-shell 端 `withUnlock()` 在點擊當下跳出密碼 modal(`shell/shell.js:436-473`)。觸控機台上要輸入 8 個字母 —— 是否有螢幕鍵盤**未驗證**。
+shell 端 `withUnlock()`(`shell/shell.js`)在點擊當下跳出一個 3×3 的區域,裡面只有一顆「確認 n/3」按鈕,**每按一次就換到不同列且不同行的格子**,按滿三次才呼叫 `launcher:unlock` 並執行動作。同一個位置連按不會成立;點到空白處不算、也不會關掉對話框,要離開按「取消」。次數只在 shell 端計算,主行程只記錄「已解鎖」。
+
+每次啟動器執行期間確認一次,關掉啟動器即重新上鎖。需要確認的:`selectVersion`、`chooseAndInstall`、`installFromSource`、`retrySetup`。**不需要**的:`crashTest`、`runTool`、`setCheckUpdates`、`setSkipped`、`pick*` 路徑、`updateApply`。檢查放在狀態檢查**之後**,好讓「版本不完整」之類的真錯誤先被說出來。
 
 ### 8.6 `--shell`
 
@@ -454,7 +456,7 @@ shell 端 `withUnlock()` 在點擊當下跳出密碼 modal(`shell/shell.js:436-4
 | `launcher:updateCheck` | 無 | 回 `{source, error, release, packages, current, running, updateState, available}`。**不含 `pending`**(見陷阱 #1)。 |
 | `launcher:updateApply` | **無**(只擋「就是正在跑的版本」) | 從更新來源依**檔名**找套件 → install → runPostInstall → 成功才 `setCurrent`;回 `appliesAt:'next-start'`。目前 WebUI 沒有呼叫者。 |
 | `launcher:retrySetup` | shell、鎖 | 對已安裝版本再跑 postinstall,成功則 `setCurrent`。shell 的更新詢問「安裝」也用它來「選定」。 |
-| `launcher:unlock` | shell | 比對密碼(trim + 小寫)。 |
+| `launcher:unlock` | shell | 記錄已解鎖;三次點擊由 shell 端計算(§8.5)。 |
 | `launcher:setCheckUpdates` | shell | 存 `checkUpdates`。 |
 | `launcher:setSkipped` | shell | 標記/取消跳過某版本。 |
 | `launcher:updateOffer` | 無 | 回 `updateOffer()` 的結果(§10.7)。 |
@@ -752,8 +754,8 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Root C:\Xception
 6. **詢問挑包看版本號不看 `release.json.file`。** full 與 delta 從檔名解析出同一個版本;`updateOffer` 與 `updateCheck.available` 用 `find(p => p.version === wanted)` 取**排序後第一個**(`main.js:752-753, 1080`)。目前 NTFS 列舉順序讓 full(`…_win.zip`)排在 delta(`…_win_delta.zip`)前面,所以實際挑到 full —— 依賴的是檔名排序,不是 `release.json.file`。`wanted` 標籤則正確用了 `file`(`src/updater.js:710`)。
 7. **工具沒有序列埠掃描 fallback。** `machine_setting.json` 沒有 `port_from` 指的值就拒絕燒錄(`main.js:938-946`)。全新機器(還沒有 machine_setting.json)無法用啟動器燒板子,只能用 zip 裡的 `flash.bat`(它會自動找唯一的 COM 埠)。
 8. **工具執行完 core 不一定會起來。** 只有「原本在跑」才重啟;而工具只能在 shell 狀態執行,那時 core 通常已停(§11.4)。若真的重啟了,`startCore()` 會把視窗交給 app UI,工具結果橫幅隨之消失。
-9. **`crashTest` 不需要密碼**,只要在 shell 狀態 + 一次 `window.confirm`(`main.js:543-551`、`shell/shell.js:868-875`)。它會停掉正在跑的 core 並以崩潰模式重啟。
-10. **`launcher:updateApply` 沒有任何守衛**(無 shell、無鎖,`main.js:758-799`):任何載入 preload 的頁面(包括 app UI)都能安裝並切換版本,繞過密碼。目前 WebUI 沒有呼叫它(`UpdateNotice.jsx:45-47` 說刻意不用),但介面仍在 preload(`preload.js:41`)。
+9. **`crashTest` 不需要三連點確認**,只要在 shell 狀態 + 一次 `window.confirm`(`main.js:543-551`、`shell/shell.js:868-875`)。它會停掉正在跑的 core 並以崩潰模式重啟。
+10. **`launcher:updateApply` 沒有任何守衛**(無 shell、無鎖,`main.js:758-799`):任何載入 preload 的頁面(包括 app UI)都能安裝並切換版本,繞過三連點確認。目前 WebUI 沒有呼叫它(`UpdateNotice.jsx:45-47` 說刻意不用),但介面仍在 preload(`preload.js:41`)。
 11. **日誌不會被清理。** `run-*.log` 每次啟動一個,`launcher.log`、`webui_console.log`、`launcher-boot.log` 只增不減;`crash-bundle-*.zip` 也留在 logs 裡。
 12. **路徑危險警告只是 log 紅字,不擋啟動**(`shell/shell.js:821-823`)。真正的保護是 prune 不刪無效目錄。但**有效版本**以外的東西若恰好有 `info.json` + `scripts/boot.js`,仍會被當版本處理。
 13. **`assemble` 會覆寫 bench 的 `current.json`**,而且沒有 `previous`(`dev.sh:858-859`)—— 發布就是切換這台 bench 的版本。`dist` 預設不建置正是為了不 `rm -rf` 正在跑的版本目錄。
@@ -792,7 +794,6 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1 -Root C:\Xception
 
 ## 17. 未驗證清單
 
-- 觸控機台是否有螢幕鍵盤可輸入解鎖密碼 `xception`。
 - 機台實際以 Windows PowerShell 5.1 或 7 執行 `install.ps1`(決定陷阱 #4 是否會發生)。
 - `X2Updates/` 下 `launcher_patch/`、`logs/`、`visSele_2.0.0-rc15_win.zip` 的用途與是否仍有機台參考它們。
 - Electron 的 `userData` 由 `productName` 決定:以本 bench 實際存在的 `%APPDATA%\Xception INSP\launcher.json` 間接證實,未在其他機器確認。
