@@ -98,7 +98,7 @@ SLID 完全沒有)、版本回報方式。`PERIPHERALS.md` §1 有對照表。
 | 1 | `install.ps1` 用 `Set-Content -Encoding UTF8`,在 Windows PowerShell 5.1 寫出 BOM;`config.js` 直接 `JSON.parse` | `scripts/dist/install.ps1:125`、`UI/Launcher/src/config.js:169` | 新機器裝完,啟動器忽略整份設定,三個路徑回預設 |
 | 2 | SLID 面板「套用」後只在 `refreshSetup` 存在時重讀,而它只在 `uInspESP32_API` | `rdxComponent.jsx:1811`、`PerifAPI.js:1095` | 畫面顯示輸入值,不是板子接受的值 |
 | 3 | `launcher:updateCheck` 回傳沒有 `pending`,`UpdateNotice` 判定回覆無效後永久停用 | `UI/Launcher/main.js:741-755`、`UpdateNotice.jsx:31-34` | app 內「有新版本」提示自 2026-09-15 起不會出現 |
-| 4 | 「設為現行」(`selectVersion`)和來源表「安裝」(`installFromSource`)不跑 postinstall | `main.js:663-672`、`:871` | 包裡的啟動器 JS 不更新,也不留紀錄 |
+| 4 | **已修(2026-12-10)** 「設為現行」(`selectVersion`)和來源表「安裝」(`installFromSource`)不跑 postinstall | `main.js:663-672`、`:871` | 包裡的啟動器 JS 不更新,也不留紀錄 |
 | 5 | SLID 改閘門腳位不生效:取樣讀建構時的 `g1.pin`,狀態卻讀新腳位 | `slideInsp.ino:293`、`:422`、`:714` | 看起來改成功,實際沒有 |
 | 6 | SLID 極性預設全為 `true`,開機 `driveInactive` 拉 LOW | `slideInsp.ino:61-64`、`:55-59` | active-low 機台開機到主機推設定前,輸出是導通的。**r27 之前就是這樣**:舊韌體 `setup()` 對四支腳 `pinMode(OUTPUT)`(預設 LOW),亮燈三秒後也是全部寫 0(`e8161481^:slideInsp.ino:430-473`)。r27 只少了那三秒,穩態相同 |
 | 7 | 每次讀板子設定都把讀到的值原樣 `set_setup` 寫回(uInspMEGA/SLID/CNC) | `PerifAPI.js:534` | 多一次寫入;早於 `e1b3d068` 就存在 |

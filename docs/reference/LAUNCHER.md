@@ -428,6 +428,12 @@ shell 端 `withUnlock()`(`shell/shell.js`)在點擊當下跳出一個 3×3 的�
 
 每次啟動器執行期間確認一次,關掉啟動器即重新上鎖。需要確認的:`selectVersion`、`chooseAndInstall`、`installFromSource`、`retrySetup`。**不需要**的:`crashTest`、`runTool`、`setCheckUpdates`、`setSkipped`、`pick*` 路徑、`updateApply`。檢查放在狀態檢查**之後**,好讓「版本不完整」之類的真錯誤先被說出來。
 
+### 8.5.1 設為現行、圖示與重新啟動(2026-12-10)
+
+- **後置作業待辦記號**:`install()` 成功後在 `update_state.json` 的 `pending` 記下版本;`selectVersion` 看到記號會先跑 `runPostInstall`,失敗就不切換。跑成功即清除。沒有記號的版本(以前裝過、已跑過的)直接切換,**不會重跑** —— 否則回退版本時會連啟動器也換回舊的。本文其他段落若寫「設為現行不跑 postinstall」,是這之前的狀況。
+- **exe 圖示**:來源是 `UI/Launcher/icon/icon.ico`(由同目錄 `make_icon.py` 產生)。新機器由 `launcher_build` 的 `--icon` 帶入;既有機器由 `postinstall_launcher.js` 的 `applyIcon()` 處理:複製機台自己的 exe、用包裡的 `rcedit.exe` 換圖示、試跑、再把執行中的 exe 改名為 `.old.exe` 並放入新的。Windows 不准覆蓋執行中的 exe,但准改名。任何一步失敗都只記 log,不影響更新。`launcher_icon.json` 記錄已套用的圖示,`.old.exe` 在下次啟動時刪除。
+- **重新啟動**:`launcher:restart`(只限 shell 狀態)會先停核心再 `app.relaunch()`,並去掉 `--shell`。切換成功後會詢問,版本面板也有按鈕。
+
 ### 8.6 `--shell`
 
 `"Xception INSP.exe" --shell` 或環境變數 `INSP_LAUNCHER_SHELL=1`:停在第一頁、本次不自動啟動、下次照常(`main.js:1125-1138, 1154-1165`)。存在理由:燒錄韌體這類工作只在第一頁,而 app UI 約 3 秒後就接管視窗。bench 上 `./dev.sh up --shell`(或 `up shell`)會以 `-ArgumentList '--shell'` 啟動(`dev.sh:1297-1298`)。`install.ps1` 的第一步也叫你用 `--shell` 啟動(`install.ps1:136-137`)。

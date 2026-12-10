@@ -12,7 +12,11 @@
 // resources/app and is plain files: replacing them is a copy, and the new code
 // runs at the next launcher start. The Electron binary and its DLLs are what
 // this process is executing out of, and Windows will not let a running image be
-// overwritten, so they are not touched and a package must never try.
+// overwritten, so a package never carries them.
+//
+// The one exception is the exe's ICON (see applyIcon). A running image cannot
+// be overwritten but it CAN be renamed, so a copy of the machine's own exe gets
+// the new icon and takes its place. Same Electron, same DLLs, different picture.
 //
 // WHEN IT TAKES EFFECT
 //
@@ -82,6 +86,64 @@ function listFiles(root) {
   return out.sort();
 }
 
+// --- the exe's icon -----------------------------------------------------------
+//
+// Never fatal. A machine with last year's picture on the desktop still works;
+// an update refused over one does not. Every way out of here says why.
+function applyIcon() {
+  const { execFileSync } = require('child_process');
+  const dir = path.join(payload, 'icon');
+  const ico = path.join(dir, 'icon.ico');
+  const rcedit = path.join(dir, 'rcedit.exe');
+  if (!fs.existsSync(ico) || !fs.existsSync(rcedit)) return;
+
+  const exe = path.resolve(target, '..', '..', path.basename(process.execPath));
+  if (exe.toLowerCase() !== path.resolve(process.execPath).toLowerCase()
+      || /^(electron|node)\.exe$/i.test(path.basename(exe))) {
+    console.log('icon: not a packaged launcher -- left alone');
+    return;
+  }
+  const marker = path.join(path.dirname(exe), 'launcher_icon.json');
+  const stampOf = (f) => { const s = fs.statSync(f); return `${s.size}:${Math.round(s.mtimeMs)}`; };
+  const iconSha = sha(ico);
+  try {
+    const m = JSON.parse(fs.readFileSync(marker, 'utf8'));
+    if (m.icon === iconSha && m.exe === stampOf(exe)) { console.log('icon: already current'); return; }
+  } catch { /* no marker: never done here */ }
+
+  const fresh = exe.replace(/\.exe$/i, '.new.exe');
+  const old = exe.replace(/\.exe$/i, '.old.exe');
+  try {
+    // Still there means this launcher has not restarted since the last swap and
+    // is running out of it. Not ours to move twice.
+    try { fs.rmSync(old, { force: true }); } catch {
+      console.log('icon: skipped -- restart the launcher first, then set this version up again');
+      return;
+    }
+    fs.copyFileSync(exe, fresh);
+    execFileSync(rcedit, [fresh, '--set-icon', ico], { timeout: 60000, windowsHide: true });
+    // Run it before trusting it. A launcher that will not start cannot be
+    // repaired by the launcher.
+    const said = execFileSync(fresh, ['-p', 'process.versions.electron'], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 60000, windowsHide: true,
+    }).toString().trim();
+    if (said !== process.versions.electron) throw new Error(`the new exe answered "${said}"`);
+
+    fs.renameSync(exe, old);
+    try { fs.renameSync(fresh, exe); } catch (e) { fs.renameSync(old, exe); throw e; }
+    fs.writeFileSync(marker, JSON.stringify({ icon: iconSha, exe: stampOf(exe) }, null, 2));
+    console.log('icon: updated -- shown from the next launcher start');
+    // Explorer caches icons by path and the path did not change.
+    try {
+      execFileSync(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'ie4uinit.exe'),
+                   ['-show'], { timeout: 15000, windowsHide: true });
+    } catch { /* it refreshes by itself eventually */ }
+  } catch (e) {
+    console.log('icon: not changed (' + String(e.message).split('\n')[0] + ')');
+    try { fs.rmSync(fresh, { force: true }); } catch { /* left for the next run */ }
+  }
+}
+
 // Already installed? Then this is a retry, and a retry must not make a second
 // backup of code it is about to leave alone.
 const want = listFiles(payload);
@@ -96,6 +158,7 @@ const same = want.every((rel) => {
 });
 if (same) {
   console.log(`launcher code already matches this package (${want.length} files) -- nothing to do`);
+  applyIcon();
   process.exit(0);
 }
 
@@ -152,6 +215,8 @@ try {
               + ' -- restore from launcher_backups/' + stamp);
   process.exit(1);
 }
+
+applyIcon();
 
 // --- prune -------------------------------------------------------------------
 try {

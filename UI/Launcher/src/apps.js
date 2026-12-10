@@ -237,6 +237,12 @@ class AppStore {
   //             again at every start, and a prompt that reappears after being
   //             answered is one people learn to dismiss without reading.
   //
+  //   pending   installed, but its postinstall has never completed. Selecting
+  //             such a version has to run it first. A version WITHOUT the mark
+  //             is simply selected: going back to one that already ran must
+  //             not run it again, because that would also put back the launcher
+  //             that version shipped with.
+  //
   // Read whole, written whole, via a temp file and a rename -- the same shape
   // as last_good.json, for the same reason: a power cut leaves the old state or
   // the new one, never a truncated file.
@@ -246,8 +252,9 @@ class AppStore {
       return {
         failures: (j && typeof j.failures === 'object' && j.failures) || {},
         skipped: Array.isArray(j && j.skipped) ? j.skipped : [],
+        pending: Array.isArray(j && j.pending) ? j.pending : [],
       };
-    } catch { return { failures: {}, skipped: [] }; }
+    } catch { return { failures: {}, skipped: [], pending: [] }; }
   }
 
   _writeUpdateState(st) {
@@ -275,6 +282,16 @@ class AppStore {
     };
     this._writeUpdateState(st);
     return version;
+  }
+
+  isSetupPending(version) { return this.updateState().pending.includes(version); }
+
+  setSetupPending(version, on) {
+    const st = this.updateState();
+    if (st.pending.includes(version) === !!on) return false;
+    st.pending = on ? [...st.pending, version] : st.pending.filter((v) => v !== version);
+    this._writeUpdateState(st);
+    return true;
   }
 
   setupFailure(version) { return this.updateState().failures[version] || null; }

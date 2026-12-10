@@ -166,6 +166,7 @@ class Updater {
     const script = path.join(dir, POSTINSTALL);
     if (!fs.existsSync(script)) {
       this.apps.clearSetupFailed(version);
+      this.apps.setSetupPending(version, false);
       return { ok: true, ran: false };
     }
 
@@ -222,6 +223,7 @@ class Updater {
     if (r.ok) {
       log(`${POSTINSTALL} ok`);
       this.apps.clearSetupFailed(version);
+      this.apps.setSetupPending(version, false);
     } else {
       log(r.refused ? `${POSTINSTALL} REFUSED this machine: ${r.error}`
                     : `${POSTINSTALL} FAILED: ${r.error}`);
@@ -470,6 +472,9 @@ class Updater {
         throw e;
       }
       log(`installed to ${dest}`);
+      // Whoever selects it next has to run its postinstall first, however they
+      // get there -- see updateState() in apps.js.
+      this.apps.setSetupPending(info.version, true);
       if (displaced) fs.rmSync(displaced, { recursive: true, force: true });
 
       return { version: info.version, dir: dest };

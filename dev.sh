@@ -313,6 +313,13 @@ step_pack() {
     for d in shell src tools; do
       [[ -d "UI/Launcher/$d" ]] && cp -r "UI/Launcher/$d" "$APP_DIR/launcher/$d"
     done
+    # The exe's icon, and the tool that writes it into a copy of the exe the
+    # machine already has. 1.4 MB instead of shipping 180 MB of Electron.
+    mkdir -p "$APP_DIR/launcher/icon"
+    cp UI/Launcher/icon/icon.ico "$APP_DIR/launcher/icon/icon.ico" || die "no UI/Launcher/icon/icon.ico"
+    cp UI/Launcher/node_modules/rcedit/bin/rcedit-x64.exe "$APP_DIR/launcher/icon/rcedit.exe" \
+      || die "no rcedit -- npm install in UI/Launcher first"
+    cp UI/Launcher/node_modules/rcedit/LICENSE "$APP_DIR/launcher/icon/rcedit.LICENSE"
     cp UI/Launcher/tools/postinstall_launcher.js "$APP_DIR/scripts/postinstall.js" \
       || die "no UI/Launcher/tools/postinstall_launcher.js"
     ok "launcher code added to the package ($(find "$APP_DIR/launcher" -type f | wc -l) files)"
@@ -1159,6 +1166,7 @@ step_launcher_build() {
   # info.json and in the version directory name.
   ( cd "$LAUNCHER_SRC" && ./node_modules/.bin/electron-packager . \
       --overwrite --platform=win32 --arch=x64 --prune=true \
+      --icon=icon/icon.ico \
       --app-copyright="Copyright (C) Xception.tech" \
       --win32metadata.CompanyName="Xception.tech" \
       --out "$(cd "$OLDPWD" && pwd)/$dest" ) >/dev/null \

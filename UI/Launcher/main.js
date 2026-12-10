@@ -662,7 +662,7 @@ function registerIpc() {
     return { ok: true };
   });
 
-  ipcMain.handle('launcher:selectVersion', (_e, version) => {
+  ipcMain.handle('launcher:selectVersion', async (_e, version) => {
     assertShell('selecting a version');
     // Before the bump, so a broken version says it is broken. Asking for a
     // confirmation and THEN reporting that the version was never installable
@@ -671,6 +671,15 @@ function registerIpc() {
     if (!v.ok) throw new Error(`${version} is incomplete: missing ${v.missing.join(', ')}`);
     assertStopped('changing version');
     assertUnlocked('changing version');
+    // This used to only move the pointer, so a version installed from the
+    // table and then selected here never ran its postinstall: the launcher code
+    // it carried was not installed and nothing said so.
+    if (apps.isSetupPending(version)) {
+      const prep = await updater.runPostInstall(version, shellLog);
+      if (!prep.ok) {
+        return { ok: false, version, setupFailed: true, refused: !!prep.refused, error: prep.error };
+      }
+    }
     return { ok: true, version: updater.select(version) };
   });
 
@@ -822,6 +831,23 @@ function registerIpc() {
     apps.setCurrent(v);
     shellLog(`${v} 安裝後置作業完成 -- 下次重新啟動時生效`);
     return { ok: true, version: v, appliesAt: 'next-start' };
+  });
+
+  // RESTART THE LAUNCHER ITSELF. New launcher code and a new exe icon only
+  // exist for the next process, and on a touchscreen "close it and find the
+  // shortcut again" is a real errand. before-quit stops a running core first.
+  //
+  // --shell is dropped: it is a one-off by design, and what somebody wants
+  // after an update is the machine.
+  ipcMain.handle('launcher:restart', () => {
+    assertShell('restarting the launcher');
+    shellLog('重新啟動啟動器');
+    app.relaunch({
+      execPath: process.execPath,
+      args: process.argv.slice(1).filter((a) => a !== '--shell'),
+    });
+    setImmediate(() => app.quit());
+    return { ok: true };
   });
 
   // Whether to LOOK. There is deliberately no setting that installs without
@@ -1092,6 +1118,9 @@ app.whenReady().then(async () => {
   updater = new Updater(cfg, apps);
   supervisor = new Supervisor(cfg);
   wireSupervisor();
+  // The exe an icon change moved aside. It could not be deleted while it was
+  // the one running; this process is the new one, so now it can.
+  try { fs.unlinkSync(process.execPath.replace(/\.exe$/i, '.old.exe')); } catch { /* none */ }
   registerIpc();
 
   createWindow();

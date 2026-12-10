@@ -544,6 +544,20 @@ function openModal(title, buildBody, actions) {
   document.body.appendChild(back);
 }
 
+// The version is selected; the launcher code and icon it brought are not
+// running yet. Asked rather than done: somebody may be mid-sequence.
+function restartLauncher() {
+  return L.restart().catch((e) => appendLog('重新啟動失敗:' + e.message, 'err'));
+}
+function offerRestart(version) {
+  openModal(`${version} 已設為現行`, (b) => {
+    b.appendChild(el('div', 'note', '重新啟動啟動器之後,新的版本和新的啟動器才會生效。'));
+  }, [
+    { label: '稍後', onClick: closeModal },
+    { label: '立即重新啟動', primary: true, onClick: () => { closeModal(); restartLauncher(); } },
+  ]);
+}
+
 // WHY A VERSION DID NOT TAKE. Opened from the "!" on its row.
 function showFailure(version, fail) {
   openModal(`${version}${fail.refused ? ' 不適用於這台機器' : ' 安裝後置作業失敗'}`, (b) => {
@@ -641,6 +655,7 @@ function showUpdateOffer(offer) {
           const sel = await L.retrySetup(offer.version);   // already unlocked by the install above
           appendLog(sel.ok ? `${offer.version} 已設為現行 -- 下次重新啟動時生效`
                            : '安裝後置作業未完成:' + sel.error, sel.ok ? 'lnc' : 'err');
+          if (sel.ok) offerRestart(offer.version);
         } catch (e) { appendLog('安裝失敗:' + e.message, 'err'); }
         refresh();
       } },
@@ -783,6 +798,7 @@ function renderVersions(st) {
             if (r === undefined) { rb.disabled = false; return; }   // cancelled
             appendLog(r.ok ? `${r.version} 完成,下次重新啟動時生效`
                            : '仍然失敗:' + r.error, r.ok ? 'lnc' : 'err');
+            if (r.ok) offerRestart(r.version);
           } catch (e) { appendLog('重試失敗:' + e.message, 'err'); }
           refresh();
         };
@@ -795,7 +811,8 @@ function renderVersions(st) {
           try {
             const done = await withUnlock('切換到 ' + v.version, () => L.selectVersion(v.version));
             if (done === undefined) return;   // cancelled
-            appendLog(`現行版本切換為 ${v.version}`, 'lnc');
+            if (!done.ok) appendLog('安裝後置作業未完成,維持原版本:' + done.error, 'err');
+            else { appendLog(`現行版本切換為 ${v.version}`, 'lnc'); offerRestart(v.version); }
             refresh();
           } catch (e) { appendLog('切換失敗:' + e.message, 'err'); }
         };
@@ -891,6 +908,9 @@ $('btnInstall').onclick = async () => {
   refresh();
 };
 
+$('btnRestart').onclick = () => {
+  if (window.confirm('重新啟動啟動器?核心若在執行會先停止。')) restartLauncher();
+};
 $('btnLogs').onclick = () => L.openFolder('logs');
 // CRASH ON PURPOSE.
 //
