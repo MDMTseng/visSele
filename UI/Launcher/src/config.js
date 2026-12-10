@@ -168,7 +168,7 @@ class Config {
     try {
       // Without the BOM that Notepad and PowerShell 5.1 put in front. Refusing
       // it would drop every path the machine was set up with.
-      const parsed = JSON.parse(raw.replace(/^﻿/, ''));
+      const parsed = JSON.parse(raw.replace(/^\uFEFF/, ''));
       // Only keys we know about. An unknown key is almost always a typo of a
       // known one, and silently carrying it forward makes the typo permanent.
       for (const k of Object.keys(parsed)) {
