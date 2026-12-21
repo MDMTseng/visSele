@@ -388,6 +388,7 @@ bool LiteLocator::teach(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f or
     if (!getenv("LITE_STEP")) c.step = std::min(c.step, kMaxStepDeg);
     if (c.verifyCap < 0 && std::min(box.width, box.height) >= kSmallSide) c.verifyCap = kVerifyCap;
     if (!getenv("LITE_LSQ")) c.lsq = 1;
+    if (!getenv("LITE_PLATEAU")) c.plateau = 1;
     if (!getenv("LITE_THREADS")) c.threads = std::max(1, cv::getNumThreads());   // the answer does not depend on it
     c.autoParams = 2;     // values above as given; only the caliper teacher's settings are derived again
     c.maxResults = 1;     // further parts are picked up below, by the same check as the first
