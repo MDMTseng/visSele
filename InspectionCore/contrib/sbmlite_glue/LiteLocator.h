@@ -50,5 +50,6 @@ public:
 
 private:
   struct Impl;
+  bool teachAt(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f origin, const Options &opt, int coarse, std::string &err);
   std::unique_ptr<Impl> p;
 };
