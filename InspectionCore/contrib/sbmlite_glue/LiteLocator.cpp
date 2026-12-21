@@ -50,6 +50,15 @@ constexpr float kSameDeg = 20.0f;
 // A rival is refined only when its edges lie about as close as the holder's do
 // (mean distance on the edge map): refining costs a few ms.
 constexpr float kCostSlack = 0.35f;
+// How well the part matches ITSELF the wrong way round is measured when it is taught
+// (Impl::confusable). An answer this much better than that needs no rivals tried.
+constexpr float kSure = 0.15f;
+constexpr float kTwinStep = 6.0f, kTwinCost = 2.5f;   // deg; mean distance in map cells worth refining
+// The wrong ways round kept, to step straight from one of them to the right one.
+constexpr float kTwinQuality = 0.15f;
+constexpr int   kTwins = 6, kTwinTries = 3;
+// A ring: every way round finds this share of the edges, this close. Its angle means nothing.
+constexpr float kRoundShare = 0.95f, kRoundResidual = 1.2f;
 constexpr int   kBoxMargin = 30;         // background around the part, for polarity and noise; also
                                          // what a loosely registered silhouette is off by (~15 px)
 constexpr float kEncloses = 0.80f;       // a region covering less of the part than this is a cut
@@ -76,15 +85,19 @@ struct LiteLocator::Impl
   sbmlite::Params cfg;
   edge_refine::Model edge[2];      // front, back: the taught edge points, for the final check
   edge_refine::Config check;
-  std::vector<int> sparse;         // which of them the nearby search uses
-  float radius = 100, reach = 100, strength = 10;   // RMS and largest distance from the origin; typical edge gradient
-  bool dark = false, masked = false;
-  Options opt;
-
   struct Fit
   {
     cv::Vec3f pose; int side = 0, used = 0; float residual = -1, quality = 0;
   };
+  mutable cv::Mat padded;          // locate's frame buffer
+  std::vector<int> sparse;         // which of them the nearby search uses
+  float radius = 100, reach = 100, strength = 10;   // RMS and largest distance from the origin; typical edge gradient
+  bool dark = false, masked = false;
+  float confusable = 0;            // best quality of a wrong way round on the taught picture itself
+  std::vector<Fit> twins;          // wrong poses of the part on its own picture (relative to the origin), best first
+  bool round = false;
+  Options opt;
+
   // Lazily built, and only round the poses asked about: a frame whose first
   // answer checks out never pays for it.
   struct EdgeMap
@@ -214,6 +227,67 @@ struct LiteLocator::Impl
     Fit g; g.side = f.side; g.pose = st.p; refine(scene, g, 10);
     if (g.quality > f.quality) f = g;
   }
+  bool good(const Fit &f) const
+  { return f.quality >= kGood || (round && f.used >= kRoundShare * edge[f.side].points.size() && f.residual <= kRoundResidual); }
+  // Turn and flip the part over its own taught picture, about its middle, and see how good a wrong pose can look.
+  void learnTwins(const cv::Mat &gray, cv::Point2f origin)
+  {
+    EdgeMap map; const auto &pts = edge[0].points;
+    cv::Point2f mid(0, 0); for (const auto &q : pts) mid += q.p; mid *= 1.0f / pts.size();
+    round = true; confusable = 0;
+    for (int side = 0; side < 2; side++)
+    {
+      if (!(opt.face > 0 ? side == 0 : opt.face < 0 ? side == 1 : true)) continue;
+      const cv::Point2f m = side ? cv::Point2f(-mid.x, mid.y) : mid;
+      for (float deg = -180; deg < 180 - 1e-3f; deg += kTwinStep)
+      {
+        if (side == 0 && (std::fabs(deg) < kSameDeg || (opt.angle_half < 180 && std::fabs(deg) > 2 * opt.angle_half + kSameDeg))) continue;
+        const float a = deg * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
+        Fit f; f.side = side;
+        f.pose = cv::Vec3f(origin.x + mid.x - (c * m.x - s * m.y), origin.y + mid.y - (s * m.x + c * m.y), deg);
+        const auto at = lookNear(gray, map, f, 2);
+        if (at[0].cost > kTwinCost) { round = false; continue; }
+        for (const auto &st : at) tryStart(gray, f, st);
+        confusable = std::max(confusable, f.quality);
+        if (f.quality >= kTwinQuality)
+        {
+          Fit t = f; t.pose[0] -= origin.x; t.pose[1] -= origin.y;
+          auto it = std::find_if(twins.begin(), twins.end(), [&](const Fit &o) {
+            return o.side == t.side && std::fabs(wrap180(o.pose[2] - t.pose[2])) < kTwinStep; });
+          if (it == twins.end()) twins.push_back(t); else if (t.quality > it->quality) *it = t;
+        }
+        round = round && f.used >= kRoundShare * pts.size() && f.residual <= kRoundResidual;
+      }
+    }
+    round = round && confusable > 0;
+    std::stable_sort(twins.begin(), twins.end(), [](const Fit &a, const Fit &b) { return a.quality > b.quality; });
+    if ((int)twins.size() > kTwins) twins.resize(kTwins);
+  }
+  bool allowed(const Fit &f) const
+  {
+    if (opt.face > 0 ? f.side != 0 : opt.face < 0 ? f.side != 1 : false) return false;
+    return opt.angle_half >= 180 || std::fabs(wrap180(f.pose[2] + (f.side ? 180.0f : 0.0f) - opt.angle_centre)) <= opt.angle_half + 1.0f;
+  }
+  // f sits on the part the wrong way round: if it is one of the twins, the right
+  // pose follows from it. f = right o twin, so right = f o twin^-1.
+  bool untwin(const cv::Mat &scene, Fit &f) const
+  {
+    std::vector<const Fit *> order; for (const auto &t : twins) order.push_back(&t);
+    std::stable_sort(order.begin(), order.end(), [&](const Fit *a, const Fit *b) { return std::fabs(a->quality - f.quality) < std::fabs(b->quality - f.quality); });
+    int tries = 0;
+    for (const Fit *t : order)
+    {
+      Fit g; g.side = f.side ^ t->side;
+      const float deg = wrap180(f.pose[2] - (g.side ? -t->pose[2] : t->pose[2])), a = deg * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
+      const float dx = g.side ? -t->pose[0] : t->pose[0], dy = t->pose[1];
+      g.pose = cv::Vec3f(f.pose[0] - (c * dx - s * dy), f.pose[1] - (s * dx + c * dy), deg);
+      if (!allowed(g)) continue;
+      if (tries++ >= kTwinTries) break;
+      refine(scene, g, 10);
+      if (g.quality >= kGood) { f = g; return true; }
+    }
+    return false;
+  }
 };
 
 LiteLocator::LiteLocator() {}
@@ -272,6 +346,7 @@ bool LiteLocator::teach(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f or
     if (!getenv("LITE_STEP")) c.step = std::min(c.step, kMaxStepDeg);
     if (c.verifyCap < 0 && std::min(box.width, box.height) >= kSmallSide) c.verifyCap = kVerifyCap;
     if (!getenv("LITE_LSQ")) c.lsq = 1;
+    if (!getenv("LITE_THREADS")) c.threads = std::max(1, cv::getNumThreads());   // the answer does not depend on it
     c.autoParams = 2;     // values above as given; only the caliper teacher's settings are derived again
     c.maxResults = 1;     // further parts are picked up below, by the same check as the first
     c.sides = opt.face > 0 ? 1 : opt.face < 0 ? 2 : 3;
@@ -312,6 +387,7 @@ bool LiteLocator::teach(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f or
     }
     n->radius = (float)std::max(20.0, std::sqrt(rr / pts.size()));
     if (!g.empty()) { std::nth_element(g.begin(), g.begin() + g.size() / 2, g.end()); n->strength = g[g.size() / 2]; }
+    n->learnTwins(gray, origin);
     p.swap(n);
     return true;
   }
@@ -329,7 +405,8 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
     // so a part touching that border is still searched.
     cv::Mat f = scene;
     const int block = 4 * p->cfg.down, pr = (block - scene.cols % block) % block, pb = (block - scene.rows % block) % block;
-    if (pr || pb) cv::copyMakeBorder(scene, f, 0, pb, 0, pr, cv::BORDER_REPLICATE);
+    if (pr || pb)   // into a buffer that is kept: fresh pages for 5 MB cost more than the copy (locate holds g_lite_mutex)
+    { cv::copyMakeBorder(scene, p->padded, 0, pb, 0, pr, cv::BORDER_REPLICATE); f = p->padded; }
     typedef Impl::Fit Fit;
     Impl::EdgeMap map;
     auto fitOf = [&](const sbmlite::Pose &a) {
@@ -340,7 +417,7 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
 
     std::vector<Fit> found;
     const float apart = std::max(12.0f, 0.5f * p->radius);
-    auto anyGood = [&] { for (const auto &g : found) if (g.quality >= kGood) return true; return false; };
+    auto anyGood = [&] { for (const auto &g : found) if (p->good(g)) return true; return false; };
     auto consider = [&](const sbmlite::Result &r) {
     float bestCoarse = 0; for (const auto &a : r.candidates) bestCoarse = std::max(bestCoarse, a.score);
     auto sameAnswer = [&](const Fit &a, const Fit &b) { return a.side == b.side &&
@@ -358,14 +435,15 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
     if (haveFirst)
     {
       first = fitOf(r.poses[0]); if (first.quality < kGood) p->refine(scene, first, 12);
-      if (first.quality >= kGood) { found.push_back(first); haveFirst = false; }
+      if (!p->good(first) && first.quality >= kTwinQuality) p->untwin(scene, first);
+      if (p->good(first)) { found.push_back(first); haveFirst = false; }
     }
     // The first answer does not check out. Most often it is the wrong way round
     // (other face, or 180 deg), and searching harder round it is wasted: LOOK round
     // every candidate first, then refine them in order of how close their edges lie.
     if (!anyGood())
     {
-      struct Item { Fit t; std::vector<Impl::Start> at; };
+      struct Item { Fit t; std::vector<Impl::Start> at; bool twinned = false; };
       std::vector<Item> pool;
       auto add = [&](const Fit &t) {
         for (const auto &i : pool) if (sameAnswer(i.t, t)) return;
@@ -385,7 +463,10 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
         bool good = false;
         for (int k = 0; k < kStarts && !good; k++)           // everyone's best start, then everyone's second, ...
           for (size_t i = done; i < pool.size() && !good; i++)
-            if (k < (int)pool[i].at.size()) { p->tryStart(scene, pool[i].t, pool[i].at[k]); good = pool[i].t.quality >= kGood; }
+            if (k < (int)pool[i].at.size()) { p->tryStart(scene, pool[i].t, pool[i].at[k]); 
+              Fit &t = pool[i].t; good = p->good(t);
+              if (!good && !pool[i].twinned && t.quality >= kTwinQuality) { pool[i].twinned = true; good = p->untwin(scene, t); }
+            }
         done = pool.size();
         if (good) break;
       }
@@ -404,13 +485,15 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
         if (std::hypot(found[i].pose[0] - t.pose[0], found[i].pose[1] - t.pose[1]) < apart)
         { at = (int)i; same = found[i].side == t.side && std::fabs(wrap180(found[i].pose[2] - t.pose[2])) < kSameDeg; break; }
       if (same) continue;
+      // Nothing to learn from the other ways round of a ring, or when this one is clearly better than they can be.
+      if (at >= 0 && (p->round || found[at].quality >= p->confusable + kSure)) continue;
       if (at < 0 && (int)found.size() >= p->opt.max_results) continue;
       tried++;
       // A coarse candidate is up to a block and half a step off: always search. It
       // has to look at least about as good as the pose it competes with.
       const auto near = look(t, 1);
       float limit = 1e9f;
-      for (const auto &g : found) if (g.quality >= kGood) limit = std::min(limit, (p->build(scene, map, g), p->mapCost(map, g)) + kCostSlack);
+      for (const auto &g : found) if (p->good(g)) limit = std::min(limit, (p->build(scene, map, g), p->mapCost(map, g)) + kCostSlack);
       if (near[0].cost <= limit) { p->tryStart(scene, t, near[0]); keep(t); }
     }
     };
@@ -440,8 +523,8 @@ std::string LiteLocator::describe() const
 {
   if (!p) return "not taught";
   char b[200];
-  std::snprintf(b, sizeof b, "%s part%s, down %d, step %.1f, sides %d, angle %.1f+-%.1f, max %d, %d check points",
+  std::snprintf(b, sizeof b, "%s part%s, down %d, step %.1f, sides %d, angle %.1f+-%.1f, max %d, twin %.2f%s, %d check points",
                 p->dark ? "dark" : "bright", p->masked ? " (region cuts it)" : "", p->cfg.down, p->cfg.step, p->cfg.sides, p->cfg.angleCentre, p->cfg.angleHalf,
-                p->opt.max_results, (int)p->edge[0].points.size());
+                p->opt.max_results, p->confusable, p->round ? " round" : "", (int)p->edge[0].points.size());
   return b;
 }
