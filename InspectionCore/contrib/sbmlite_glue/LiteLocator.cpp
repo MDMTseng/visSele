@@ -113,6 +113,45 @@ struct LiteLocator::Impl
       return dist.ptr<float>(std::min(std::max(v, -in), dist.rows - 2 * kPad + in - 1) + kPad)
                            + std::min(std::max(u, -in), dist.cols - 2 * kPad + in - 1) + kPad;
     }
+    static constexpr int kHalo = 8;
+    // Rows [from, to) of the map of `src`.
+    void band(const cv::Mat &src, int from, int to, int gate)
+    {
+      const int rows = src.rows / kMapScale, cols = src.cols / kMapScale;
+      const int a = std::max(0, from - kHalo), n = std::min(rows, to + kHalo) - a;
+      cv::Mat s, gx, gy;
+      cv::resize(src.rowRange(a * kMapScale, (a + n) * kMapScale), s, cv::Size(cols, n), 0, 0, cv::INTER_AREA);
+      cv::Sobel(s, gx, CV_16S, 1, 0, 3); cv::Sobel(s, gy, CV_16S, 0, 1, 3);
+      // cv::distanceTransform(DIST_L2, 3), the same 16.16 weights and the same numbers,
+      // with the three neighbours of the row above taken a vector at a time.
+      const int hv = cvRound(0.955f * 65536), diag = cvRound(1.3693f * 65536), far = 1 << 28;
+      cv::Mat work(n + 2, cols + 2, CV_32S, cv::Scalar(far));
+      for (int y = 0; y < n; y++)
+      {
+        const short *u = gx.ptr<short>(y), *v = gy.ptr<short>(y);
+        const int *up = work.ptr<int>(y) + 1; int *d = work.ptr<int>(y + 1) + 1;
+        for (int x = 0; x < cols; x++)
+        {
+          const int near = std::min(up[x] + hv, std::min(up[x - 1], up[x + 1]) + diag);
+          d[x] = std::abs((int)u[x]) + std::abs((int)v[x]) > gate ? 0 : near;
+        }
+        for (int x = 0, left = far; x < cols; x++) d[x] = left = std::min(d[x], left + hv);
+      }
+      for (int y = n - 1; y >= from - a; y--)
+      {
+        const int *dn = work.ptr<int>(y + 2) + 1; int *d = work.ptr<int>(y + 1) + 1;
+        for (int x = 0; x < cols; x++)
+        {
+          const int near = std::min(dn[x] + hv, std::min(dn[x - 1], dn[x + 1]) + diag);
+          d[x] = std::min(d[x], near);
+        }
+        for (int x = cols - 1, right = far; x >= 0; x--) d[x] = right = std::min(d[x], right + hv);
+        if (y + a >= to) continue;
+        float *o = dist.ptr<float>(y + a + kPad);
+        for (int x = 0; x < kPad; x++) o[x] = o[x + kPad + cols] = kMapCap;
+        for (int x = 0; x < cols; x++) o[x + kPad] = std::min(kMapCap, d[x] * (1.0f / 65536));
+      }
+    }
     void build(const cv::Mat &scene, float gate, cv::Rect want)
     {
       const int k = 8 * kMapScale;   // a coarse lattice, so near repeats reuse the map
@@ -123,17 +162,15 @@ struct LiteLocator::Impl
       if (r.width < k || r.height < k || (!dist.empty() && (r & area) == r)) return;
       if (!dist.empty()) r |= area;
       area = r;
-      cv::Mat s, gx, gy, off(r.height / kMapScale, r.width / kMapScale, CV_8U);
-      cv::resize(scene(r), s, off.size(), 0, 0, cv::INTER_AREA);
-      cv::Sobel(s, gx, CV_16S, 1, 0, 3); cv::Sobel(s, gy, CV_16S, 0, 1, 3);
-      const int t = std::max(1, (int)std::lround(gate * 8));
-      for (int y = 0; y < off.rows; y++)
-      {
-        const short *a = gx.ptr<short>(y), *b = gy.ptr<short>(y); uint8_t *o = off.ptr(y);
-        for (int x = 0; x < off.cols; x++) o[x] = std::abs((int)a[x]) + std::abs((int)b[x]) > t ? 0 : 255;
-      }
-      cv::Mat d; cv::distanceTransform(off, d, cv::DIST_L2, 3);
-      cv::copyMakeBorder(cv::min(d, kMapCap), dist, kPad, kPad, kPad, kPad, cv::BORDER_CONSTANT, cv::Scalar(kMapCap));
+      // In bands: a capped distance depends only on the edges within kHalo rows, so
+      // the split does not show in the result.
+      const int rows = r.height / kMapScale, cols = r.width / kMapScale, t = std::max(1, (int)std::lround(gate * 8));
+      dist.create(rows + 2 * kPad, cols + 2 * kPad, CV_32F);
+      dist.rowRange(0, kPad).setTo(kMapCap); dist.rowRange(kPad + rows, rows + 2 * kPad).setTo(kMapCap);
+      const int bands = std::max(1, std::min(cv::getNumThreads(), rows / (4 * kHalo)));
+      cv::parallel_for_(cv::Range(0, bands), [&](const cv::Range &part) {
+        for (int i = part.start; i < part.end; i++) band(scene(r), rows * i / bands, rows * (i + 1) / bands, t);
+      }, bands);
     }
   };
 
@@ -222,11 +259,16 @@ struct LiteLocator::Impl
     return out;
   }
   // f becomes the refined start when that is better.
-  void tryStart(const cv::Mat &scene, Fit &f, const Start &st) const
+  // Returns where it ended.
+  Fit tryStart(const cv::Mat &scene, Fit &f, const Start &st) const
   {
     Fit g; g.side = f.side; g.pose = st.p; refine(scene, g, 10);
     if (g.quality > f.quality) f = g;
+    return g;
   }
+  // Distance between two poses of the same side, in px at the part's radius.
+  float apart(const cv::Vec3f &a, const cv::Vec3f &b) const
+  { return std::hypot(a[0] - b[0], a[1] - b[1]) + std::fabs(wrap180(a[2] - b[2])) * (float)(CV_PI / 180) * radius; }
   bool good(const Fit &f) const
   { return f.quality >= kGood || (round && f.used >= kRoundShare * edge[f.side].points.size() && f.residual <= kRoundResidual); }
   // Turn and flip the part over its own taught picture, about its middle, and see how good a wrong pose can look.
@@ -444,7 +486,8 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
     if (!anyGood())
     {
       struct Item { Fit t; std::vector<Impl::Start> at; bool twinned = false; };
-      std::vector<Item> pool;
+      std::vector<Item> pool; std::vector<Fit> ended;
+      if (haveFirst) ended.push_back(first);
       auto add = [&](const Fit &t) {
         for (const auto &i : pool) if (sameAnswer(i.t, t)) return;
         pool.push_back({t, look(t, kStarts)}); };
@@ -463,7 +506,11 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
         bool good = false;
         for (int k = 0; k < kStarts && !good; k++)           // everyone's best start, then everyone's second, ...
           for (size_t i = done; i < pool.size() && !good; i++)
-            if (k < (int)pool[i].at.size()) { p->tryStart(scene, pool[i].t, pool[i].at[k]); 
+            if (k < (int)pool[i].at.size())
+            {
+              // Refined already from this near by, and it was no good: the same answer again.
+              if (std::any_of(ended.begin(), ended.end(), [&](const Fit &e) { return e.side == pool[i].t.side && p->apart(e.pose, pool[i].at[k].p) < kSearchStep; })) continue;
+              ended.push_back(p->tryStart(scene, pool[i].t, pool[i].at[k])); 
               Fit &t = pool[i].t; good = p->good(t);
               if (!good && !pool[i].twinned && t.quality >= kTwinQuality) { pool[i].twinned = true; good = p->untwin(scene, t); }
             }
