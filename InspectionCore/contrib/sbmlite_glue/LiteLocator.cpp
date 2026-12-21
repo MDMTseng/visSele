@@ -53,6 +53,12 @@ constexpr float kCostSlack = 0.35f;
 // How well the part matches ITSELF the wrong way round is measured when it is taught
 // (Impl::confusable). An answer this much better than that needs no rivals tried.
 constexpr float kSure = 0.15f;
+// A part a little off size or skewed: 1 % on a part 1000 px in radius puts its ends
+// 10 px off, out of every caliper, and it was reported as not there. When no rigid
+// pose checks out the taught edges may stretch by this much (singular values).
+constexpr float kMaxStretch = 0.05f;
+constexpr int   kStretchHalf = 10;
+constexpr float kStretchCost = 1.5f;     // quality lost per unit of stretch: rigid wins a tie
 constexpr float kTwinStep = 6.0f, kTwinCost = 2.5f;   // deg; mean distance in map cells worth refining
 // The wrong ways round kept, to step straight from one of them to the right one.
 constexpr float kTwinQuality = 0.15f;
@@ -87,12 +93,13 @@ struct LiteLocator::Impl
   edge_refine::Config check;
   struct Fit
   {
-    cv::Vec3f pose; int side = 0, used = 0; float residual = -1, quality = 0;
+    cv::Vec3f pose; int side = 0, used = 0; float residual = -1, quality = 0; bool settled = false;   // settled: a ring found at another size
   };
   mutable cv::Mat padded;          // locate's frame buffer
   std::vector<int> sparse;         // which of them the nearby search uses
   float radius = 100, reach = 100, strength = 10;   // RMS and largest distance from the origin; typical edge gradient
   bool dark = false, masked = false;
+  float confusableStretched = 0;   // the same with the stretch below allowed
   float confusable = 0;            // best quality of a wrong way round on the taught picture itself
   std::vector<Fit> twins;          // wrong poses of the part on its own picture (relative to the origin), best first
   bool round = false;
@@ -206,6 +213,72 @@ struct LiteLocator::Impl
     const int r = (int)std::ceil(reach) + kSearchPx + (int)(kMapCap * kMapScale);
     return cv::Rect(cvRound(f.pose[0]) - r, cvRound(f.pose[1]) - r, 2 * r, 2 * r);
   }
+  // stretch() for a ring: its turn is not to be solved for, so only sizes are tried.
+  bool resize(const cv::Mat &scene, Fit &f) const
+  {
+    const Fit was = f;
+    for (float k = 1 - kMaxStretch; k < 1 + kMaxStretch + 1e-4f; k += 0.005f)
+    {
+      const double A[4] = {k, 0, 0, k};
+      edge_refine::Model m = edge[f.side].transformed(A);
+      for (auto &q : m.points) q.n *= 1 / k;
+      edge_refine::Config c = check; c.half = kStretchHalf; c.iterations = 3;
+      edge_refine::Stats st; const cv::Vec3f at = m.refine(scene, was.pose, st, c);
+      if (!st.accepted) continue;
+      c.half = kCheckHalf; c.iterations = 1; m.refine(scene, at, st, c);
+      if (!st.used) continue;
+      const float quality = (float)st.used / m.points.size() * std::max(0.0f, 1.0f - st.residual / kResidualZero) - kStretchCost * std::fabs(k - 1);
+      if (quality > f.quality) { f.quality = quality; f.used = st.used; f.residual = st.residual + std::fabs(k - 1) * radius; f.pose = cv::Vec3f(at[0], at[1], was.pose[2]); }
+    }
+    f.settled = f.used >= kRoundShare * edge[f.side].points.size();
+    return f.quality > was.quality;
+  }
+  // The edges under a linear map near f's pose instead of a rigid one. The pose
+  // reported is the rigid one nearest to it, which is what the measurements are
+  // placed by; residual is how far the edges are from THAT (the deformation shows).
+  bool stretch(const cv::Mat &scene, Fit &f) const
+  {
+    const auto &m = edge[f.side];
+    if (round) return resize(scene, f);
+    const double a = f.pose[2] * CV_PI / 180, cs = std::cos(a), sn = std::sin(a);
+    double best[6]; edge_refine::Model::LinearStats bs; bool ok = false;
+    const auto within = [](const double *L) {
+      const double e = (L[0] + L[3]) / 2, g = (L[0] - L[3]) / 2, h = (L[2] + L[1]) / 2, k = (L[2] - L[1]) / 2;
+      const double q = std::hypot(e, k), w = std::hypot(g, h);
+      return q + w <= 1 + kMaxStretch && q - w >= 1 - kMaxStretch; };
+    for (double k : {1.0, 0.98, 1.02, 0.96, 1.04})
+    {
+      if (ok && bs.inliers >= 0.85 * m.points.size()) break;
+      double L[4] = {cs * k, -sn * k, sn * k, cs * k}, t[2] = {f.pose[0], f.pose[1]};
+      edge_refine::Config c = check; c.half = kStretchHalf; c.iterations = 4; c.warm = 2;
+      edge_refine::Model::LinearStats st;
+      if (!m.refineLinear(scene, 2, L, t, st, c) && !m.refineLinear(scene, 1, L, t, st, c)) continue;   // affine, else similarity
+      c.half = kCheckHalf; c.iterations = 2; c.warm = 0;
+      if (!m.refineLinear(scene, 2, L, t, st, c) && !m.refineLinear(scene, 1, L, t, st, c)) continue;
+      if (!within(L) || (ok && st.inliers <= bs.inliers)) continue;
+      ok = true; bs = st; std::copy(L, L + 4, best); best[4] = t[0]; best[5] = t[1];
+    }
+    if (!ok) return false;
+    // Nearest rigid pose over the edge points.
+    double px = 0, py = 0, qx = 0, qy = 0; const double n = (double)m.points.size();
+    const auto at = [&](const cv::Point2f &p) { return cv::Point2d(best[0] * p.x + best[1] * p.y + best[4], best[2] * p.x + best[3] * p.y + best[5]); };
+    for (const auto &q : m.points) { const auto z = at(q.p); px += q.p.x / n; py += q.p.y / n; qx += z.x / n; qy += z.y / n; }
+    double dot = 0, cross = 0;
+    for (const auto &q : m.points) { const auto z = at(q.p); const double ux = q.p.x - px, uy = q.p.y - py, vx = z.x - qx, vy = z.y - qy; dot += ux * vx + uy * vy; cross += ux * vy - uy * vx; }
+    const double w = std::atan2(cross, dot), c = std::cos(w), d = std::sin(w);
+    Fit g = f;
+    g.pose = cv::Vec3f((float)(qx - (c * px - d * py)), (float)(qy - (d * px + c * py)), (float)(w * 180 / CV_PI));
+    double off = 0, strain = 0;
+    for (const auto &q : m.points)
+    {
+      const auto z = at(q.p); const double ex = z.x - (c * q.p.x - d * q.p.y + g.pose[0]), ey = z.y - (d * q.p.x + c * q.p.y + g.pose[1]);
+      off += std::hypot(ex, ey) / n; strain += (ex * ex + ey * ey) / n;
+    }
+    g.used = bs.used; g.residual = bs.residual + (float)off;
+    g.quality = (float)bs.used / m.points.size() * std::max(0.0f, 1.0f - bs.residual / kResidualZero) - kStretchCost * (float)std::sqrt(strain) / radius;
+    if (g.quality <= f.quality) return false;
+    f = g; return true;
+  }
   void build(const cv::Mat &scene, EdgeMap &map, cv::Rect want) const
   { map.build(scene, std::max(check.min_grad, 0.4f * strength), want); }
   void build(const cv::Mat &scene, EdgeMap &map, const Fit &f) const { build(scene, map, around(f)); }
@@ -270,13 +343,15 @@ struct LiteLocator::Impl
   float apart(const cv::Vec3f &a, const cv::Vec3f &b) const
   { return std::hypot(a[0] - b[0], a[1] - b[1]) + std::fabs(wrap180(a[2] - b[2])) * (float)(CV_PI / 180) * radius; }
   bool good(const Fit &f) const
-  { return f.quality >= kGood || (round && f.used >= kRoundShare * edge[f.side].points.size() && f.residual <= kRoundResidual); }
+  { return f.quality >= kGood || f.settled || (round && f.used >= kRoundShare * edge[f.side].points.size() && f.residual <= kRoundResidual); }
+  // A stretched fit that no wrong way round could reach by stretching.
+  bool sure(const Fit &f) const { return f.quality >= std::max(kGood, confusableStretched + kSure); }
   // Turn and flip the part over its own taught picture, about its middle, and see how good a wrong pose can look.
   void learnTwins(const cv::Mat &gray, cv::Point2f origin)
   {
     EdgeMap map; const auto &pts = edge[0].points;
     cv::Point2f mid(0, 0); for (const auto &q : pts) mid += q.p; mid *= 1.0f / pts.size();
-    round = true; confusable = 0;
+    bool ring = true; confusable = 0;
     for (int side = 0; side < 2; side++)
     {
       if (!(opt.face > 0 ? side == 0 : opt.face < 0 ? side == 1 : true)) continue;
@@ -288,9 +363,10 @@ struct LiteLocator::Impl
         Fit f; f.side = side;
         f.pose = cv::Vec3f(origin.x + mid.x - (c * m.x - s * m.y), origin.y + mid.y - (s * m.x + c * m.y), deg);
         const auto at = lookNear(gray, map, f, 2);
-        if (at[0].cost > kTwinCost) { round = false; continue; }
+        if (at[0].cost > kTwinCost) { ring = false; continue; }
         for (const auto &st : at) tryStart(gray, f, st);
         confusable = std::max(confusable, f.quality);
+        Fit e = f; stretch(gray, e); confusableStretched = std::max(confusableStretched, e.quality);
         if (f.quality >= kTwinQuality)
         {
           Fit t = f; t.pose[0] -= origin.x; t.pose[1] -= origin.y;
@@ -298,10 +374,10 @@ struct LiteLocator::Impl
             return o.side == t.side && std::fabs(wrap180(o.pose[2] - t.pose[2])) < kTwinStep; });
           if (it == twins.end()) twins.push_back(t); else if (t.quality > it->quality) *it = t;
         }
-        round = round && f.used >= kRoundShare * pts.size() && f.residual <= kRoundResidual;
+        ring = ring && f.used >= kRoundShare * pts.size() && f.residual <= kRoundResidual;
       }
     }
-    round = round && confusable > 0;
+    round = ring && confusable > 0;
     std::stable_sort(twins.begin(), twins.end(), [](const Fit &a, const Fit &b) { return a.quality > b.quality; });
     if ((int)twins.size() > kTwins) twins.resize(kTwins);
   }
@@ -478,7 +554,17 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
     if (haveFirst)
     {
       first = fitOf(r.poses[0]); if (first.quality < kGood) p->refine(scene, first, 12);
-      if (!p->good(first) && first.quality >= kTwinQuality) p->untwin(scene, first);
+      if (!p->good(first))
+      {
+        Fit e = first;
+        if (p->stretch(scene, e) && (e.settled || p->sure(e)))
+        {
+          first = e;   // it is here; when it is not off size after all, the rigid fit places it better
+          Fit g = e; g.quality = 0; p->refine(scene, g, 10);
+          if (g.quality >= kGood) first = g;
+        }
+        else if (first.quality >= kTwinQuality) p->untwin(scene, first);
+      }
       if (p->good(first)) { found.push_back(first); haveFirst = false; }
     }
     // The first answer does not check out. Most often it is the wrong way round
@@ -506,6 +592,7 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
         std::sort(pool.begin() + done, pool.end(), [](const Item &a, const Item &b) { return a.at[0].cost < b.at[0].cost; });
         bool good = false;
         for (int k = 0; k < kStarts && !good; k++)           // everyone's best start, then everyone's second, ...
+        {
           for (size_t i = done; i < pool.size() && !good; i++)
             if (k < (int)pool[i].at.size())
             {
@@ -515,6 +602,17 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
               Fit &t = pool[i].t; good = p->good(t);
               if (!good && !pool[i].twinned && t.quality >= kTwinQuality) { pool[i].twinned = true; good = p->untwin(scene, t); }
             }
+          if (k || good) continue;
+          // None fits as it is. Stretch all of them, so that they compete on equal terms.
+          float top = 0;
+          for (size_t i = done; i < pool.size(); i++)
+          {
+            Fit e = pool[i].t; if (e.quality < kTwinQuality) e.pose = pool[i].at[0].p;
+            if (p->stretch(scene, e)) pool[i].t = e;
+            top = std::max(top, pool[i].t.quality);
+          }
+          good = top >= kGood;
+        }
         done = pool.size();
         if (good) break;
       }
