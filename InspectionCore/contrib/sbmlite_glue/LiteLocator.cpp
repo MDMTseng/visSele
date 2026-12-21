@@ -30,10 +30,14 @@ constexpr float kGood = 0.80f, kMin = 0.25f;
 // right pose had 86 % or more and every wrong one 75 % or less; the def's
 // shape_min_score applies on top when it is higher.
 constexpr float kMinShare = 0.60f;
+// (All edges present does NOT mean right: ok89 and ok99 the wrong way round have
+// 98 % at a residual of 0.6-1.1 px. Only kGood may end the search early.)
 // The nearby search runs on a distance map of the edges round the part, at a
 // quarter size: the whole frame at half size took 30-50 ms, this 1-3.
 constexpr int   kMapScale = 4, kSearchPx = 28, kSearchStep = 4, kSearchPoints = 64, kStarts = 4;
 constexpr float kSearchDeg = 5.0f, kMapCap = 5.0f;
+constexpr int   kSearchCells = kSearchPx / kSearchStep, kSearchSide = 2 * kSearchCells + 1;
+static_assert(kSearchStep == kMapScale, "lookNear shifts by whole map cells");
 // Other coarse candidates worth measuring: nearly as similar as the best one.
 constexpr float kRivalShare = 0.90f;
 constexpr int   kRivals = 6;
@@ -44,9 +48,8 @@ constexpr int   kDesperate = 16;
 // first one's own refine already settled (the coarse stage returns neighbours).
 constexpr float kSameDeg = 20.0f;
 // A rival is refined only when its edges lie about as close as the holder's do
-// (mean distance on the half-size map). Looking costs ~1 ms, refining ~5.
+// (mean distance on the edge map): refining costs a few ms.
 constexpr float kCostSlack = 0.35f;
-constexpr int   kRivalStarts = 1;
 constexpr int   kBoxMargin = 30;         // background around the part, for polarity and noise; also
                                          // what a loosely registered silhouette is off by (~15 px)
 constexpr float kEncloses = 0.80f;       // a region covering less of the part than this is a cut
@@ -86,11 +89,16 @@ struct LiteLocator::Impl
   // answer checks out never pays for it.
   struct EdgeMap
   {
-    cv::Mat dist; cv::Rect area;     // area: scene px covered, multiples of kMapScale
-    float at(float x, float y) const
+    // Capped, with a border of kMapCap wide enough for any shift of a point inside.
+    cv::Mat dist; cv::Rect area;     // area: scene px covered (without the border), multiples of kMapScale
+    static constexpr int kPad = 2 * kSearchCells + 1;
+    // The cell of a point, moved into the border when it is off the map.
+    const float *cell(float x, float y) const
     {
-      const int u = (int)((x - area.x) / kMapScale), v = (int)((y - area.y) / kMapScale);
-      return (u < 0 || v < 0 || u >= dist.cols || v >= dist.rows) ? kMapCap : std::min(kMapCap, dist.at<float>(v, u));
+      const int u = cvFloor((x - area.x) / kMapScale), v = cvFloor((y - area.y) / kMapScale);
+      const int in = kPad - kSearchCells;   // a window round this cell still fits
+      return dist.ptr<float>(std::min(std::max(v, -in), dist.rows - 2 * kPad + in - 1) + kPad)
+                           + std::min(std::max(u, -in), dist.cols - 2 * kPad + in - 1) + kPad;
     }
     void build(const cv::Mat &scene, float gate, cv::Rect want)
     {
@@ -111,7 +119,8 @@ struct LiteLocator::Impl
         const short *a = gx.ptr<short>(y), *b = gy.ptr<short>(y); uint8_t *o = off.ptr(y);
         for (int x = 0; x < off.cols; x++) o[x] = std::abs((int)a[x]) + std::abs((int)b[x]) > t ? 0 : 255;
       }
-      cv::distanceTransform(off, dist, cv::DIST_L2, 3);
+      cv::Mat d; cv::distanceTransform(off, d, cv::DIST_L2, 3);
+      cv::copyMakeBorder(cv::min(d, kMapCap), dist, kPad, kPad, kPad, kPad, cv::BORDER_CONSTANT, cv::Scalar(kMapCap));
     }
   };
 
@@ -142,11 +151,14 @@ struct LiteLocator::Impl
     if (g.quality <= f.quality) return false;
     f = g; return true;
   }
-  void build(const cv::Mat &scene, EdgeMap &map, const Fit &f) const
+  cv::Rect around(const Fit &f) const
   {
     const int r = (int)std::ceil(reach) + kSearchPx + (int)(kMapCap * kMapScale);
-    map.build(scene, std::max(check.min_grad, 0.4f * strength), cv::Rect(cvRound(f.pose[0]) - r, cvRound(f.pose[1]) - r, 2 * r, 2 * r));
+    return cv::Rect(cvRound(f.pose[0]) - r, cvRound(f.pose[1]) - r, 2 * r, 2 * r);
   }
+  void build(const cv::Mat &scene, EdgeMap &map, cv::Rect want) const
+  { map.build(scene, std::max(check.min_grad, 0.4f * strength), want); }
+  void build(const cv::Mat &scene, EdgeMap &map, const Fit &f) const { build(scene, map, around(f)); }
   float mapCost(const EdgeMap &map, const Fit &f) const
   {
     const float a = f.pose[2] * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
@@ -154,49 +166,53 @@ struct LiteLocator::Impl
     for (int i : sparse)
     {
       const auto &p = edge[f.side].points[i].p;
-      sum += map.at(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]);
+      sum += *map.cell(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]);
     }
     return sum / sparse.size();
   }
+  struct Start { float cost; cv::Vec3f p; };
   // The best poses within +-kSearchPx, +-kSearchDeg by distance to the nearest edge,
-  // refined; f becomes the best of them when it beats f.
-  // limit: give up before refining when nothing nearby costs less.
-  void searchNear(const cv::Mat &scene, EdgeMap &map, Fit &f, float limit = 1e9f, int starts = kStarts) const
+  // cheapest first, no two alike.
+  std::vector<Start> lookNear(const cv::Mat &scene, EdgeMap &map, const Fit &f, int starts) const
   {
     build(scene, map, f);
-    struct Start { float cost; cv::Vec3f p; };
     std::vector<Start> all;
     const float dstep = std::min(1.5f, std::max(0.25f, (float)(kSearchStep / radius * 180.0 / CV_PI)));
     const auto &pts = edge[f.side].points;
-    std::vector<cv::Point2f> q(sparse.size());
+    // A step is one map cell, so a point adds its whole window of shifts at once.
+    const size_t row = map.dist.step1();
     for (float da = -kSearchDeg; da <= kSearchDeg + 1e-3f; da += dstep)
     {
       const float a = (f.pose[2] + da) * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
-      for (size_t i = 0; i < sparse.size(); i++)
-      { const auto &p = pts[sparse[i]].p; q[i] = cv::Point2f(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]); }
-      for (int dy = -kSearchPx; dy <= kSearchPx; dy += kSearchStep) for (int dx = -kSearchPx; dx <= kSearchPx; dx += kSearchStep)
+      float sum[kSearchSide][kSearchSide + 1] = {};
+      for (int i : sparse)
       {
-        float sum = 0;
-        for (const auto &z : q) sum += map.at(z.x + dx, z.y + dy);
-        all.push_back({sum / q.size(), cv::Vec3f(f.pose[0] + dx, f.pose[1] + dy, f.pose[2] + da)});
+        const auto &p = pts[i].p;
+        const float *m = map.cell(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]) - kSearchCells * row - kSearchCells;
+        for (int v = 0; v < kSearchSide; v++, m += row) for (int u = 0; u < kSearchSide; u++) sum[v][u] += m[u];
       }
+      for (int v = 0; v < kSearchSide; v++) for (int u = 0; u < kSearchSide; u++)
+        all.push_back({sum[v][u] / sparse.size(), cv::Vec3f(f.pose[0] + (u - kSearchCells) * kSearchStep, f.pose[1] + (v - kSearchCells) * kSearchStep, f.pose[2] + da)});
     }
     const size_t keep = std::min<size_t>(all.size(), 400);   // only the best few are looked at
     std::partial_sort(all.begin(), all.begin() + keep, all.end(), [](const Start &a, const Start &b) { return a.cost < b.cost; });
     all.resize(keep);
-    if (all[0].cost > limit) return;
-    std::vector<cv::Vec3f> tried;
+    std::vector<Start> out;
     for (const auto &st : all)
     {
-      if ((int)tried.size() >= starts || f.quality >= kGood) break;
+      if ((int)out.size() >= starts) break;
       bool near = false;
-      for (const auto &t : tried)
-        near |= std::hypot(t[0] - st.p[0], t[1] - st.p[1]) + std::fabs(t[2] - st.p[2]) * (float)(CV_PI / 180) * radius < 2.5f * kSearchStep;
-      if (near) continue;
-      tried.push_back(st.p);
-      Fit g; g.side = f.side; g.pose = st.p; refine(scene, g, 10);
-      if (g.quality > f.quality) f = g;
+      for (const auto &t : out)
+        near |= std::hypot(t.p[0] - st.p[0], t.p[1] - st.p[1]) + std::fabs(t.p[2] - st.p[2]) * (float)(CV_PI / 180) * radius < 2.5f * kSearchStep;
+      if (!near) out.push_back(st);
     }
+    return out;
+  }
+  // f becomes the refined start when that is better.
+  void tryStart(const cv::Mat &scene, Fit &f, const Start &st) const
+  {
+    Fit g; g.side = f.side; g.pose = st.p; refine(scene, g, 10);
+    if (g.quality > f.quality) f = g;
   }
 };
 
@@ -321,36 +337,81 @@ bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::stri
     // Both the first answer and every rival go through the same check. The engine
     // ranks by an 8 px block cost and refines within 16 px; what it reports can be
     // 20 px off with a cost no different from a good one, so it is not believed.
-    auto settle = [&](Fit &t) { if (t.quality < kGood) p->refine(scene, t, 12); if (t.quality < kGood) p->searchNear(scene, map, t); };
 
     std::vector<Fit> found;
     const float apart = std::max(12.0f, 0.5f * p->radius);
     auto anyGood = [&] { for (const auto &g : found) if (g.quality >= kGood) return true; return false; };
     auto consider = [&](const sbmlite::Result &r) {
     float bestCoarse = 0; for (const auto &a : r.candidates) bestCoarse = std::max(bestCoarse, a.score);
-    if (!r.poses.empty()) { Fit t = fitOf(r.poses[0]); settle(t); found.push_back(t); }
+    auto sameAnswer = [&](const Fit &a, const Fit &b) { return a.side == b.side &&
+      std::hypot(a.pose[0] - b.pose[0], a.pose[1] - b.pose[1]) < apart && std::fabs(wrap180(a.pose[2] - b.pose[2])) < kSameDeg; };
+    auto keep = [&](const Fit &t) {
+      for (auto &g : found) if (std::hypot(g.pose[0] - t.pose[0], g.pose[1] - t.pose[1]) < apart)
+      { if (t.quality > g.quality + 0.01f) g = t; return; }
+      if (t.quality >= kMin) found.push_back(t); };
+    // One map for everything this will look at; growing it means building it again.
+    cv::Rect want;
+    for (const auto &a : r.candidates) if (a.score >= kRivalShare * bestCoarse)
+    { Fit t; t.pose = cv::Vec3f(a.x, a.y, 0); want |= p->around(t); }
+    auto look = [&](const Fit &t, int starts) { p->build(scene, map, want | p->around(t)); return p->lookNear(scene, map, t, starts); };
+    Fit first; bool haveFirst = !r.poses.empty();
+    if (haveFirst)
+    {
+      first = fitOf(r.poses[0]); if (first.quality < kGood) p->refine(scene, first, 12);
+      if (first.quality >= kGood) { found.push_back(first); haveFirst = false; }
+    }
+    // The first answer does not check out. Most often it is the wrong way round
+    // (other face, or 180 deg), and searching harder round it is wasted: LOOK round
+    // every candidate first, then refine them in order of how close their edges lie.
+    if (!anyGood())
+    {
+      struct Item { Fit t; std::vector<Impl::Start> at; };
+      std::vector<Item> pool;
+      auto add = [&](const Fit &t) {
+        for (const auto &i : pool) if (sameAnswer(i.t, t)) return;
+        pool.push_back({t, look(t, kStarts)}); };
+      if (haveFirst) add(first);
+      size_t next = 0, done = 0;
+      for (float share : {kRivalShare, kDesperateShare})     // the less similar ones only when these fail
+      {
+        for (; next < r.candidates.size() && (int)pool.size() <= kDesperate; next++)
+        {
+          const auto &a = r.candidates[next];
+          if (a.score < share * bestCoarse) break;
+          Fit t; t.side = a.flip ? 1 : 0; t.pose = cv::Vec3f(a.x, a.y, a.deg - (a.flip ? 180.0f : 0.0f));
+          add(t);
+        }
+        std::sort(pool.begin() + done, pool.end(), [](const Item &a, const Item &b) { return a.at[0].cost < b.at[0].cost; });
+        bool good = false;
+        for (int k = 0; k < kStarts && !good; k++)           // everyone's best start, then everyone's second, ...
+          for (size_t i = done; i < pool.size() && !good; i++)
+            if (k < (int)pool[i].at.size()) { p->tryStart(scene, pool[i].t, pool[i].at[k]); good = pool[i].t.quality >= kGood; }
+        done = pool.size();
+        if (good) break;
+      }
+      std::stable_sort(pool.begin(), pool.end(), [](const Item &a, const Item &b) { return a.t.quality > b.t.quality; });
+      for (const auto &i : pool) keep(i.t);
+    }
+    if (!anyGood()) return;
+    // Something checks out; whatever looks nearly as good is still measured against it.
     int tried = 0;
     for (const auto &a : r.candidates)           // coarse score, best first
     {
-      const bool good = anyGood();
-      if (a.score < (good ? kRivalShare : kDesperateShare) * bestCoarse) break;
-      if (tried >= (good ? kRivals * std::max(1, p->opt.max_results) : kDesperate)) break;
+      if (a.score < kRivalShare * bestCoarse || tried >= kRivals * std::max(1, p->opt.max_results)) break;
       Fit t; t.side = a.flip ? 1 : 0; t.pose = cv::Vec3f(a.x, a.y, a.deg - (a.flip ? 180.0f : 0.0f));
       int at = -1; bool same = false;
       for (size_t i = 0; i < found.size(); i++)
         if (std::hypot(found[i].pose[0] - t.pose[0], found[i].pose[1] - t.pose[1]) < apart)
         { at = (int)i; same = found[i].side == t.side && std::fabs(wrap180(found[i].pose[2] - t.pose[2])) < kSameDeg; break; }
       if (same) continue;
-      if (at < 0 && good && (int)found.size() >= p->opt.max_results) continue;
+      if (at < 0 && (int)found.size() >= p->opt.max_results) continue;
       tried++;
       // A coarse candidate is up to a block and half a step off: always search. It
       // has to look at least about as good as the pose it competes with.
-      p->build(scene, map, t);
+      const auto near = look(t, 1);
       float limit = 1e9f;
       for (const auto &g : found) if (g.quality >= kGood) limit = std::min(limit, (p->build(scene, map, g), p->mapCost(map, g)) + kCostSlack);
-      p->searchNear(scene, map, t, limit, limit < 1e9f ? kRivalStarts : kStarts);
-      if (at >= 0) { if (t.quality > found[at].quality + 0.01f) found[at] = t; }
-      else if (t.quality >= kMin) found.push_back(t);
+      if (near[0].cost <= limit) { p->tryStart(scene, t, near[0]); keep(t); }
     }
     };
     consider(p->engine.locate(f));
