@@ -38,6 +38,7 @@
 | `CameraLayer` | `InspectionCore/CameraLayer/` | 相機抽象:HikRobot、MindVision、Aravis、BMP/BMP_carousel(假相機)、UVC |
 | `MatchingEngine` | `InspectionCore/MatchingEngine/` | 定位 + 量測 + 判定(`FeatureManager_sig360_circle_line.cpp` 等) |
 | `shape_based_matching` | `InspectionCore/contrib/shape_based_matching`(**git submodule**,`.gitmodules`) | SBM 定位器:line2Dup 粗定位 + ROI refine + ICP |
+| `sbmlite_locator` | `InspectionCore/contrib/sbmlite_glue` + `contrib/licheerv-vision`(**私有 submodule**,沒有就編 stub) | 選用的 SBM lite 定位器,見 `InspectionCore/docs/SBM_LITE_LOCATOR_2026-12-21.md` |
 | `common_lib` | `InspectionCore/common_lib/` | `ImageSampler`、UART/TCP 實體層、JSON 串流分框層(`Data_Layer_Protocol.cpp`) |
 
 `_VERSION_` 寫死為 `"1.2"`(`wiringPanel.cpp:103`),真正可追的身分是 build hash(§9.3)。
@@ -274,6 +275,7 @@ core → UI 會出現的 TL:`HR`、`SS`、`RP`(報告)、`IM`(影像)、`DF`、`
 - SBM def 格式見 `InspectionCore/docs/SBM_DEF_FORMAT_2026-09-04.md`(`@__SBM_INFO__` 內的 `shape_cache`、`localization_include/exclude`、`roi_refine_points`、`def_image_reg`)。
 - SBM 流程:line2Dup 粗定位(AVX2/base 雙編譯,啟動時 `__builtin_cpu_supports` 選,`SBM_FORCE_ISA` 覆寫,`CMakeLists.txt:325-372`)→ ROI refine(`roi_refine.cpp`)→ ICP(`icp_refine.cpp`)→ 量測。
 - 只有粗定位層、沒有 ROI 視窗的 cache:照跑粗定位,報告 `locate.code="coarse_only"`(`FeatureManager_sig360_circle_line.cpp:9713`)。
+- **SBM lite**(def `shape_locator:"lite"`,預設關):只換掉找位置這步,其餘相同;不能用時退回 SBM 並回報 `lite_off`。見 `InspectionCore/docs/SBM_LITE_LOCATOR_2026-12-21.md`。
 - **信任閘門**:`poor_fit`(殘差 > `SBM_TRUST_RES_MAX`,預設 3.0)、`low_inliers`(< `SBM_TRUST_INL_FRAC`,預設 0.75)、`ambiguous_pose`;def 的值優先於 env(`:9634-9649`)。前兩者會把該偵測的 judge 全改 NA;`ambiguous_pose` 不強制(`:9652-9660`)。
 
 ### 5.5 SBM 特徵萃取的閘門

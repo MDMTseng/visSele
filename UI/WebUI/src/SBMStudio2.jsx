@@ -1775,6 +1775,16 @@ export function SBMSetupView2({ sendBPG, onSave, onClose }) {
             behaviour. */}
 
         <Block n="⚙" idx={103} opt title="參數" summary="選用">
+          <Row label="定位方式" unit="">
+            <Select style={{ width: 132 }} data-testid="sbm2-locator"
+              value={edit_info.shape_locator === 'lite' ? 'lite' : 'sbm'}
+              onChange={(v) => dispatch(DefConfAct.EditInfo_Patch({ shape_locator: v === 'lite' ? 'lite' : undefined }))}
+              options={[{ value: 'sbm', label: 'SBM(標準)' }, { value: 'lite', label: 'SBM lite(試用)' }]} />
+          </Row>
+          <Hint>SBM lite 用整圈輪廓核對位置,比較準也比較不會把刮痕當成件。它直接看<b style={{ color: P.ink }}>參考影像</b>,
+            所以機台上要有 &lt;配方名&gt;.png;沒有的話會自動改用標準 SBM,並在檢測畫面上提示。
+            <b style={{ color: P.ink }}>切換後先用「立即測試」和強健性掃描確認,再存檔上線。</b>
+            coarse scale、NMS 角度和 ROI 取樣點對它沒有作用。</Hint>
           <Row label="位置容差" unit="px">
             <InputNumber min={0} max={500} step={5} style={{ width: 92 }}
               data-testid="sbm2-postol"

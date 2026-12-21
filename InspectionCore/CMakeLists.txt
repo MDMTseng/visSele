@@ -382,6 +382,29 @@ if(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
   target_compile_options(sbm_isa_avx2 PRIVATE -mavx2 -mfma)
 endif()
 
+# --- sbm-lite (alternative shape locator, def "shape_locator":"lite") ------
+# The sources live in a PRIVATE submodule (contrib/licheerv-vision); this repo is
+# public, so they are referenced, never copied in. Without the submodule the stub
+# builds instead and a def that asks for it says so and runs on the SBM locator.
+# Its include dirs are PRIVATE: they hold Arduino shims and names like probe.h.
+# sbmlite_x86_avx2.cpp sets its own target and is picked at run time, so nothing
+# here gets -mavx2 (see the AVX note above).
+set(_LITE contrib/licheerv-vision/locpx)
+if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/${_LITE}/sbmlite_x86.cpp)
+  add_library(sbmlite_locator STATIC contrib/sbmlite_glue/LiteLocator.cpp
+    ${_LITE}/sbmlite.cpp ${_LITE}/sbmlite_x86.cpp ${_LITE}/sbmlite_x86_avx2.cpp
+    ${_LITE}/edge_refine.cpp ${_LITE}/px_scan.cpp ${_LITE}/probe_rvv.cpp)
+  target_include_directories(sbmlite_locator PRIVATE contrib/sbmlite_glue ${_LITE} ${_LITE}/shim
+    contrib/licheerv-vision/insp/esp_port)
+  target_compile_definitions(sbmlite_locator PRIVATE _USE_MATH_DEFINES LINE2DUP_ISA=base)
+  target_compile_features(sbmlite_locator PRIVATE cxx_std_17)   # its in-class constexpr arrays are inline only from 17
+else()
+  message(STATUS "contrib/licheerv-vision is not checked out: building without sbm-lite")
+  add_library(sbmlite_locator STATIC contrib/sbmlite_glue/LiteLocator_stub.cpp)
+endif()
+target_include_directories(sbmlite_locator PUBLIC contrib/sbmlite_glue)
+target_link_libraries(sbmlite_locator PUBLIC shape_based_matching opencv_core opencv_imgproc)
+
 # --- MatchingEngine --------------------------------------------------------
 add_library(MatchingEngine STATIC
   MatchingEngine/MatchingEngine.cpp MatchingEngine/MatchingCore.cpp
@@ -409,7 +432,7 @@ target_include_directories(MatchingEngine PUBLIC
   MatchingEngine/include MatchingEngine/include_priv MatchingEngine/MorphEngine/include
   ${OpenCV_INCLUDE_DIRS})
 target_link_libraries(MatchingEngine PUBLIC cJSON common_lib CircleFitting logctrl polyfit CameraLayer
-  shape_based_matching
+  shape_based_matching sbmlite_locator
   opencv_core opencv_imgproc opencv_imgcodecs ${OPENCV_CALIB3D_LIBS})
 target_compile_definitions(MatchingEngine PUBLIC FEATURE_OPENCV)
 

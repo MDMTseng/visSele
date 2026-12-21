@@ -26,6 +26,8 @@ LOG_MODULE("match.sig360");
 #include <opencv2/imgcodecs.hpp>
 #include "polyfit.h"
 #include <opencv2/core/utils/filesystem.hpp>
+#include "LiteLocator.h"
+#include <mutex>
 #include "shape_matcher.h"   // sbm::ShapeMatcher / extractFeatures (line2Dup + ROI refine)
 
 
@@ -2506,6 +2508,16 @@ int FeatureManager_sig360_circle_line::parse_jobj()
     char *le = (char *)JFetch(root, "locating_engine", cJSON_String);
     if (le != NULL && strcmp(le, "shape_based") == 0)
       this->locating_engine = 1;
+    // Which matcher the shape_based path uses: absent / "sbm" = line2Dup + ROI
+    // refine, "lite" = sbm-lite (see the header). SHAPE_LOCATOR=lite|sbm is the
+    // bench override, so one fleet of defs can be run on both.
+    {
+      const char *sl = (const char *)JFetch(root, "shape_locator", cJSON_String);
+      if (const char *e = getenv("SHAPE_LOCATOR")) sl = e;
+      this->shape_lite_want = (sl != NULL && strcmp(sl, "lite") == 0);
+      double *lmx = JFetch_NUMBER(root, "shape_lite_max_results");
+      this->shape_lite_max_results = (lmx != NULL && *lmx >= 1 && *lmx <= 50) ? (int)*lmx : 5;
+    }
     char *refimg = (char *)JFetch(root, "reference_image", cJSON_String);
     this->reference_image_name = (refimg != NULL) ? refimg : "";
     // Optional localization ROI polygon (object-frame mm): [{x,y},...]. Restricts
@@ -3098,6 +3110,8 @@ int FeatureManager_sig360_circle_line::parse_jobj()
                "SBM training failed (sig360 fallback in use)");
       LOGW("[shape] %s", shape_untrained_reason);
     }
+    liteLocator.reset(); shape_lite_reason[0] = 0;
+    if (rc == 0 && shape_lite_want) trainLiteLocator();
   }
 
   return 0;
@@ -8294,6 +8308,163 @@ void FeatureManager_sig360_circle_line::liftShapeForUI(
     shape_roi_mm.push_back(px_to_obj(rp.x + tcx, rp.y + tcy));
 }
 
+std::string FeatureManager_sig360_circle_line::shapeTemplatePath() const
+{
+  // Resolve the template image path, in priority order:
+  //   1. "_ref_image_path": a FULL path supplied at runtime (e.g. the WebUI stamps it
+  //      into the def-info it sends), so the saved def stays path-free / portable.
+  //   2. "reference_image" (relative) resolved against the def's dir.
+  //   3. "<def-base>.png" derived from the def path (_def_path / VISSELE_DEF_PATH).
+  std::string base = !def_path.empty() ? def_path
+                     : (getenv("VISSELE_DEF_PATH") ? std::string(getenv("VISSELE_DEF_PATH")) : std::string());
+  std::string png;
+  if (!ref_image_path.empty())
+  {
+    png = ref_image_path;
+  }
+  else if (!reference_image_name.empty())
+  {
+    std::string dir;
+    size_t slash = base.find_last_of("/\\");
+    if (slash != std::string::npos) dir = base.substr(0, slash + 1);
+    png = dir + reference_image_name;
+  }
+  else if (!base.empty())
+  {
+    size_t dot = base.find_last_of('.');
+    png = (dot == std::string::npos ? base : base.substr(0, dot)) + ".png";
+  }
+  return png;
+}
+
+// Reference picture + part region for sbm-lite. The region is the one feature
+// extraction uses (include polygons, else the sig360 silhouette; cut by the
+// localization ROI and the exclude polygons), rendered through the same
+// template->pixel transform. No Otsu fallback: a def without either has no
+// stated part region, and guessing one here would teach the backlight frame.
+void FeatureManager_sig360_circle_line::trainLiteLocator()
+{
+  auto fail = [&](const std::string &why) {
+    snprintf(shape_lite_reason, sizeof(shape_lite_reason), "%.150s", why.c_str());
+    LOGE("[lite] not running, the SBM matcher locates instead: %s", shape_lite_reason);
+  };
+  if (!LiteLocator::available()) { fail("this build has no sbm-lite"); return; }
+  if (!has_reg || def_mmpp <= 0) { fail("the def has no def_image_reg / mmpp"); return; }
+  const std::string png = shapeTemplatePath();
+  if (png.empty()) { fail("no path to the reference picture"); return; }
+  cv::Mat templ = cv::imread(png, cv::IMREAD_GRAYSCALE);
+  if (templ.empty()) { fail("cannot read the reference picture " + png); return; }
+
+  const acv_XY o(reg_center_mm.x / def_mmpp, reg_center_mm.y / def_mmpp);
+  const float rs = -sinf(reg_angle_rad), rc = cosf(reg_angle_rad), rf = reg_flipped ? -1.0f : 1.0f;
+  auto fill = [&](cv::Mat &m, const vector<acv_XY> &poly, int v) {
+    std::vector<cv::Point> px;
+    for (const acv_XY &q : poly)
+    {
+      acv_XY t = TemplateDomain_TO_PixDomain(q, rs, rc, rf, o, def_mmpp);
+      px.push_back(cv::Point((int)lround(t.x), (int)lround(t.y)));
+    }
+    if (px.size() < 3) return false;
+    std::vector<std::vector<cv::Point>> ps{px};
+    cv::fillPoly(m, ps, cv::Scalar(v));
+    return true;
+  };
+  cv::Mat mask = cv::Mat::zeros(templ.size(), CV_8U);
+  bool any = false;
+  for (const auto &poly : loc_incl_mm) any |= fill(mask, poly, 255);
+  if (!any)
+  {
+    vector<acv_XY> sil;
+    for (const acv_XY &r : raw_sig_radius)
+      if (r.x > 1e-4f) sil.push_back(acv_XY(r.x * cosf(r.y), r.x * sinf(r.y)));
+    any = fill(mask, sil, 255);
+  }
+  if (!any) { fail("the def has no part region (localization_include)"); return; }
+  cv::dilate(mask, mask, cv::getStructuringElement(cv::MORPH_ELLIPSE, cv::Size(11, 11)));
+  if (!loc_roi_mm.empty())
+  {
+    cv::Mat roi = cv::Mat::zeros(templ.size(), CV_8U);
+    if (fill(roi, loc_roi_mm, 255)) cv::bitwise_and(mask, roi, mask);
+  }
+  for (const auto &poly : loc_excl_mm) fill(mask, poly, 0);
+
+  // Bench: SHAPE_LITE_DUMP=<dir> writes exactly what sbm-lite is taught from.
+  if (const char *d = getenv("SHAPE_LITE_DUMP"))
+  {
+    std::string b = png.substr(png.find_last_of("/\\") + 1); b = std::string(d) + "/" + b.substr(0, b.find_last_of('.'));
+    cv::imwrite(b + "_mask.png", mask);
+    if (FILE *f = fopen((b + ".txt").c_str(), "w")) { fprintf(f, "%.4f %.4f %d %.4f\n", o.x, o.y, matching_face, matching_angle_margin * 180.0f / (float)M_PI); fclose(f); }
+  }
+  lite_templ = templ; lite_mask = mask; lite_origin = cv::Point2f(o.x, o.y);
+  buildLiteLocator(1.0f);
+}
+
+// Teaching takes about a second (with several results allowed it also measures
+// its own acceptance gate on noisy copies), and this runs at every def PARSE --
+// every studio test, every sweep step. A locator is a pure function of the
+// pixels, the region and the options and is read-only afterwards, so the last few
+// are kept and shared. Keyed by content, never by path: a recaptured picture
+// under the same name is a different key.
+static uint64_t lite_hash(uint64_t h, const void *d, size_t n)
+{
+  const uint8_t *b = (const uint8_t *)d; uint64_t w;
+  for (; n >= 8; n -= 8, b += 8) { memcpy(&w, b, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+  for (; n; n--, b++) h = (h ^ *b) * 0x100000001B3ull;
+  return h;
+}
+static std::mutex g_lite_cache_mutex;
+static std::vector<std::pair<std::string, std::shared_ptr<LiteLocator>>> g_lite_cache;
+
+bool FeatureManager_sig360_circle_line::buildLiteLocator(float scale)
+{
+  liteLocator.reset(); shape_lite_reason[0] = 0;
+  cv::Mat t = lite_templ, m = lite_mask;
+  cv::Point2f o = lite_origin;
+  if (fabsf(scale - 1.0f) >= 1e-3f)
+  {
+    cv::resize(lite_templ, t, cv::Size(), scale, scale, scale < 1 ? cv::INTER_AREA : cv::INTER_CUBIC);
+    cv::resize(lite_mask, m, t.size(), 0, 0, cv::INTER_NEAREST);
+    o = cv::Point2f((o.x + 0.5f) * scale - 0.5f, (o.y + 0.5f) * scale - 0.5f);
+  }
+  LiteLocator::Options opt;
+  opt.face = matching_face;
+  opt.max_results = shape_lite_max_results;
+  opt.region_cuts = !loc_roi_mm.empty() || !loc_excl_mm.empty();
+  opt.region_loose = loc_incl_mm.empty();
+  if (matching_angle_margin > 0 && matching_angle_margin < (float)M_PI - 1e-4f)
+  { // same window, same frame as buildShapeMatcher: the raw rotation
+    opt.angle_centre = (matching_angle_offset - reg_angle_rad) * 180.0f / (float)M_PI;
+    opt.angle_half   = matching_angle_margin * 180.0f / (float)M_PI;
+  }
+  char key[200];
+  {
+    uint64_t h = 1469598103934665603ull;
+    for (int y = 0; y < t.rows; y++) { h = lite_hash(h, t.ptr(y), t.cols); h = lite_hash(h, m.ptr(y), m.cols); }
+    snprintf(key, sizeof(key), "%016llx %dx%d o%.4f,%.4f f%d a%.4f,%.4f n%d c%d%d", (unsigned long long)h, t.cols, t.rows,
+             o.x, o.y, opt.face, opt.angle_centre, opt.angle_half, opt.max_results, (int)opt.region_cuts, (int)opt.region_loose);
+    std::lock_guard<std::mutex> lock(g_lite_cache_mutex);
+    for (auto &c : g_lite_cache) if (c.first == key) { liteLocator = c.second; return true; }
+  }
+  auto L = std::make_shared<LiteLocator>();
+  std::string err;
+  if (!L->teach(t, m, o, opt, err))
+  {
+    snprintf(shape_lite_reason, sizeof(shape_lite_reason), "teach failed: %.130s", err.c_str());
+    LOGE("[lite] not running, the SBM matcher locates instead: %s", shape_lite_reason);
+    return false;
+  }
+  liteLocator = L;
+  {
+    std::lock_guard<std::mutex> lock(g_lite_cache_mutex);
+    if (g_lite_cache.size() >= 4) g_lite_cache.erase(g_lite_cache.begin());
+    g_lite_cache.push_back({key, L});
+  }
+  LOGI("[lite] taught at scale %.4f: %s", scale, L->describe().c_str());
+  if (shape_nms_angle < 360.0f)
+    LOGW("[lite] shape_nms_angle %.0f is ignored: sbm-lite reports one pose per place", shape_nms_angle);
+  return true;
+}
+
 int FeatureManager_sig360_circle_line::trainShapeMatcher()
 {
   shape_ready = false;
@@ -8457,30 +8628,7 @@ int FeatureManager_sig360_circle_line::trainShapeMatcher()
     LOGW("[shape] coarse-only cache did not load; falling back to the template file on disk");
   }
 
-  // Resolve the template image path, in priority order:
-  //   1. "_ref_image_path": a FULL path supplied at runtime (e.g. the WebUI stamps it
-  //      into the def-info it sends), so the saved def stays path-free / portable.
-  //   2. "reference_image" (relative) resolved against the def's dir.
-  //   3. "<def-base>.png" derived from the def path (_def_path / VISSELE_DEF_PATH).
-  std::string base = !def_path.empty() ? def_path
-                     : (getenv("VISSELE_DEF_PATH") ? std::string(getenv("VISSELE_DEF_PATH")) : std::string());
-  std::string png;
-  if (!ref_image_path.empty())
-  {
-    png = ref_image_path;
-  }
-  else if (!reference_image_name.empty())
-  {
-    std::string dir;
-    size_t slash = base.find_last_of("/\\");
-    if (slash != std::string::npos) dir = base.substr(0, slash + 1);
-    png = dir + reference_image_name;
-  }
-  else if (!base.empty())
-  {
-    size_t dot = base.find_last_of('.');
-    png = (dot == std::string::npos ? base : base.substr(0, dot)) + ".png";
-  }
+  std::string png = shapeTemplatePath();
   if (png.empty())
   {
     LOGE("[shape] no template path (set def \"reference_image\" or VISSELE_DEF_PATH)");
@@ -9222,6 +9370,7 @@ bool FeatureManager_sig360_circle_line::ensureShapeScale(float current_mmpp)
 
   int nv = buildShapeMatcher(want);
   if (nv <= 0) { LOGE("[shape] rescale failed (%d) scale=%.4f", nv, want); return false; }
+  if (shape_lite_want && !lite_templ.empty()) buildLiteLocator(want);
   LOGI("[shape] rescaled model to %.4f (def_mmpp=%.6f cur_mmpp=%.6f) variants=%d",
        want, def_mmpp, current_mmpp, nv);
   return true;
@@ -9442,7 +9591,27 @@ int FeatureManager_sig360_circle_line::FeatureMatching_shape()
   _ph_prep.stop();            // prep ends here; the matcher is its own phase
   {
     ME_PHASE("sbm");
-    try { ms = shapeMatcher->match(scene); }
+    try
+    {
+      if (liteLocator)
+      {
+        std::vector<LiteLocator::Pose> ps; std::string err;
+        if (!liteLocator->locate(scene, ps, err)) throw std::runtime_error("sbm-lite: " + err);
+        const float off = reg_angle_rad * 180.0f / (float)M_PI;   // the matcher's angle_offset
+        for (size_t i = 0; i < ps.size(); i++)
+        {
+          if (ps[i].score < shape_min_score) continue;
+          sbm::MatchResult r;
+          r.model_name = "def"; r.x = ps[i].x; r.y = ps[i].y;
+          r.angle = ps[i].flip ? off - ps[i].deg : off + ps[i].deg;
+          r.scale = shape_built_scale; r.flipped = ps[i].flip; r.score = ps[i].score;
+          r.group = (int)i;
+          r.refine_npts = ps[i].npts; r.refine_ninliers = ps[i].ninliers; r.refine_residual = ps[i].residual;
+          ms.push_back(r);
+        }
+      }
+      else ms = shapeMatcher->match(scene);
+    }
     catch (const std::exception &e)
     {
       // Surface it: a thrown match used to come back as "0 objects, error 0", which hid a
@@ -9715,6 +9884,16 @@ int FeatureManager_sig360_circle_line::FeatureMatching_shape()
                "SBM coarse locating only: the def's features carry no ROI windows "
                "(accuracy a few px, not sub-pixel). Open the SBM studio, press "
                "generate, and save.");
+    }
+  }
+  // The def asked for sbm-lite and something else is locating. Same rule.
+  if (shape_lite_want && !liteLocator)
+  {
+    auto &L = report.data.sig360_circle_line.locate;
+    if (L.code[0] == 0)
+    {
+      snprintf(L.code, sizeof(L.code), "lite_off");
+      snprintf(L.reason, sizeof(L.reason), "SBM lite is not running (%.120s); the SBM matcher is used.", shape_lite_reason);
     }
   }
   // Same shape of fact: the def's extraction knobs are not what its cache was

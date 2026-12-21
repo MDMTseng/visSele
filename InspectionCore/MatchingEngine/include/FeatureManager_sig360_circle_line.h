@@ -14,6 +14,7 @@
 // Shape-based localizer (line2Dup + ROI refine). Held by pointer so the heavy
 // header (shape_matcher.h / MIPP) stays out of this widely-included file.
 namespace sbm { class ShapeMatcher; struct FeatureSet; }
+class LiteLocator;
 
 
 
@@ -299,6 +300,21 @@ class FeatureManager_sig360_circle_line:public FeatureManager_binary_processing 
   int locating_engine = 0;
   bool shape_ready = false;
   std::shared_ptr<sbm::ShapeMatcher> shapeMatcher;
+  // --- sbm-lite, an alternative matcher for the same shape_based path --------
+  // Def "shape_locator":"lite" (absent = the SBM matcher above, unchanged).
+  // Only the search is swapped: its poses are handed on as sbm::MatchResult, so
+  // the station test, trust gates, morph, calipers and judges do not know which
+  // one ran. The SBM set is still trained, because the studio previews it and
+  // because it is what runs when lite cannot.
+  // Lite is taught from the reference PICTURE at every load (the def carries
+  // feature points and small windows, not the outline lite needs). When that is
+  // impossible the SBM matcher runs and every report says "lite_off".
+  bool shape_lite_want = false;
+  int  shape_lite_max_results = 5;     // def "shape_lite_max_results"
+  std::shared_ptr<LiteLocator> liteLocator;
+  char shape_lite_reason[160] = {0};   // why lite is not running, "" when it is
+  cv::Mat lite_templ, lite_mask;       // teach-scale picture and part region
+  cv::Point2f lite_origin{0, 0};
   std::shared_ptr<sbm::FeatureSet> shapeFeatureSet;
   // Magnification portability: the template is extracted at the def's teach pixel
   // scale (def_mmpp). When this def runs on a camera with a different mmpp the part
@@ -545,6 +561,9 @@ protected:
   // Registration (origin/angle) is derived from the template's own silhouette
   // centroid so it shares the sig360 centroid basis. Returns 0 on success.
   int trainShapeMatcher();
+  std::string shapeTemplatePath() const;   // where the reference picture is, "" = nowhere
+  void trainLiteLocator();                 // load picture + region, then buildLiteLocator(1.0)
+  bool buildLiteLocator(float scale);
   // (Re)build shapeMatcher from the shape_* members with the model variants pre-scaled
   // by `scale` (1.0 = teach pixel scale). Requires shapeFeatureSet to be set. Returns
   // the variant count (>0) on success, <=0 on failure. Shared by trainShapeMatcher

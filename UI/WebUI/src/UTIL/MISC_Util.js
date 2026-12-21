@@ -409,6 +409,10 @@ export function defFileGeneration(edit_info)
 
   if (edit_info.locating_engine === 'shape_based') {
     report.featureSet[0].locating_engine = 'shape_based';
+    // Written only when chosen, so every other def hashes as before. A core that
+    // does not know the key ignores it and runs SBM.
+    if (edit_info.shape_locator === 'lite')
+      report.featureSet[0].shape_locator = 'lite';
     // Caliper-only: the raw-gray shape path has no contour, so force every line/arc
     // primitive to caliper locating (seed caliper/edge defaults if the user never
     // opened it). Covers primitives the property sheet's force-on-open didn't touch.

@@ -1,0 +1,386 @@
+#include "LiteLocator.h"
+#include "sbmlite.h"
+#include "sbmlite_auto.h"
+#include "edge_refine.h"
+#include <opencv2/imgproc.hpp>
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+
+namespace {
+// sbm-lite's pixel-scan and verify buffers are process-global ("serial API").
+std::mutex g_lite_mutex;
+
+// Largest coarse angle step. LITE_AUTO derives up to 7.5-15 deg, which on a part
+// 500 px in radius leaves the caliper start 30 px from the edge, out of its 16 px
+// reach; 4 deg cut the wrong poses on 163 recipes from 25 to 18 of 652 clean frames.
+constexpr float kMaxStepDeg = 4.0f;
+// verifyCap / minVisible that LITE_AUTO=1 turns on for parts that are not small.
+constexpr int   kFineFrom = 6;            // coarse factors from here up get a finer second opinion
+constexpr float kVerifyCap = 2.0f;
+constexpr int   kSmallSide = 96;
+// Final check on the taught edge points: calipers of +-kCheckHalf px.
+constexpr int   kCheckHalf = 6, kPolishHalf = 3, kEdgePoints = 160;
+constexpr float kResidualZero = 3.0f;    // mean distance at which the quality is 0
+// Below kGood the pose is searched for again nearby; kMin is what is reported at all.
+constexpr float kGood = 0.80f, kMin = 0.25f;
+// Share of the edge points that must be there. On 246 recipes x 5 frames every
+// right pose had 86 % or more and every wrong one 75 % or less; the def's
+// shape_min_score applies on top when it is higher.
+constexpr float kMinShare = 0.60f;
+// The nearby search runs on a distance map of the edges round the part, at a
+// quarter size: the whole frame at half size took 30-50 ms, this 1-3.
+constexpr int   kMapScale = 4, kSearchPx = 28, kSearchStep = 4, kSearchPoints = 64, kStarts = 4;
+constexpr float kSearchDeg = 5.0f, kMapCap = 5.0f;
+// Other coarse candidates worth measuring: nearly as similar as the best one.
+constexpr float kRivalShare = 0.90f;
+constexpr int   kRivals = 6;
+// ...and when nothing found so far checks out, less similar ones too.
+constexpr float kDesperateShare = 0.70f;
+constexpr int   kDesperate = 16;
+// Same place, same face, closer than this in angle: the same answer, which the
+// first one's own refine already settled (the coarse stage returns neighbours).
+constexpr float kSameDeg = 20.0f;
+// A rival is refined only when its edges lie about as close as the holder's do
+// (mean distance on the half-size map). Looking costs ~1 ms, refining ~5.
+constexpr float kCostSlack = 0.35f;
+constexpr int   kRivalStarts = 1;
+constexpr int   kBoxMargin = 30;         // background around the part, for polarity and noise; also
+                                         // what a loosely registered silhouette is off by (~15 px)
+constexpr float kEncloses = 0.80f;       // a region covering less of the part than this is a cut
+
+// The mirror axis is only a convention (which way the back side is "unturned").
+// Axis 0 makes sbm-lite's back angle equal ours; it can be set by env only.
+void set_axis_convention()
+{
+#ifdef _WIN32
+  _putenv_s("LITE_AXIS", "0");
+#else
+  setenv("LITE_AXIS", "0", 1);
+#endif
+}
+float wrap180(float a) { a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; }
+}
+
+struct LiteLocator::Impl
+{
+  sbmlite::Engine engine;
+  // The same part taught at half the coarse factor, asked only when nothing the
+  // first one found checks out (ok76: a wide U whose top bar is all it has at /8).
+  std::unique_ptr<sbmlite::Engine> fine;
+  sbmlite::Params cfg;
+  edge_refine::Model edge[2];      // front, back: the taught edge points, for the final check
+  edge_refine::Config check;
+  std::vector<int> sparse;         // which of them the nearby search uses
+  float radius = 100, reach = 100, strength = 10;   // RMS and largest distance from the origin; typical edge gradient
+  bool dark = false, masked = false;
+  Options opt;
+
+  struct Fit
+  {
+    cv::Vec3f pose; int side = 0, used = 0; float residual = -1, quality = 0;
+  };
+  // Lazily built, and only round the poses asked about: a frame whose first
+  // answer checks out never pays for it.
+  struct EdgeMap
+  {
+    cv::Mat dist; cv::Rect area;     // area: scene px covered, multiples of kMapScale
+    float at(float x, float y) const
+    {
+      const int u = (int)((x - area.x) / kMapScale), v = (int)((y - area.y) / kMapScale);
+      return (u < 0 || v < 0 || u >= dist.cols || v >= dist.rows) ? kMapCap : std::min(kMapCap, dist.at<float>(v, u));
+    }
+    void build(const cv::Mat &scene, float gate, cv::Rect want)
+    {
+      const int k = 8 * kMapScale;   // a coarse lattice, so near repeats reuse the map
+      const int x0 = std::max(0, want.x) / k * k, y0 = std::max(0, want.y) / k * k;
+      const int x1 = std::min(scene.cols / kMapScale * kMapScale, (want.br().x + k - 1) / k * k);
+      const int y1 = std::min(scene.rows / kMapScale * kMapScale, (want.br().y + k - 1) / k * k);
+      cv::Rect r(x0, y0, x1 - x0, y1 - y0);
+      if (r.width < k || r.height < k || (!dist.empty() && (r & area) == r)) return;
+      if (!dist.empty()) r |= area;
+      area = r;
+      cv::Mat s, gx, gy, off(r.height / kMapScale, r.width / kMapScale, CV_8U);
+      cv::resize(scene(r), s, off.size(), 0, 0, cv::INTER_AREA);
+      cv::Sobel(s, gx, CV_16S, 1, 0, 3); cv::Sobel(s, gy, CV_16S, 0, 1, 3);
+      const int t = std::max(1, (int)std::lround(gate * 8));
+      for (int y = 0; y < off.rows; y++)
+      {
+        const short *a = gx.ptr<short>(y), *b = gy.ptr<short>(y); uint8_t *o = off.ptr(y);
+        for (int x = 0; x < off.cols; x++) o[x] = std::abs((int)a[x]) + std::abs((int)b[x]) > t ? 0 : 255;
+      }
+      cv::distanceTransform(off, dist, cv::DIST_L2, 3);
+    }
+  };
+
+  void measure(const cv::Mat &scene, Fit &f) const
+  {
+    edge_refine::Config c = check; c.half = kCheckHalf; c.iterations = 1;
+    edge_refine::Stats st; edge[f.side].refine(scene, f.pose, st, c);
+    // A pose too far off to solve from (under 12 edges, or a step over 5 px) leaves both unset.
+    f.used = st.used; f.residual = st.used ? st.residual : -1;
+    f.quality = st.used ? (float)st.used / edge[f.side].points.size() * std::max(0.0f, 1.0f - st.residual / kResidualZero) : 0.0f;
+  }
+  // Calipers from a start that is already within a few px, then a tight pass that
+  // clutter cannot pull on.
+  bool refine(const cv::Mat &scene, Fit &f, int half) const
+  {
+    edge_refine::Config c = check; c.half = half; c.iterations = 2;
+    edge_refine::Stats st; Fit g = f;
+    for (int k = 0; k < 4; k++)   // most starts are settled after one or two rounds
+    {
+      const cv::Vec3f was = g.pose; g.pose = edge[f.side].refine(scene, was, st, c);
+      if (!st.accepted) { if (k == 0) return false; break; }
+      if (std::hypot(g.pose[0] - was[0], g.pose[1] - was[1]) + std::fabs(g.pose[2] - was[2]) * (float)(CV_PI / 180) * radius < 0.3f) break;
+    }
+    c.half = kPolishHalf; c.iterations = 3; c.robust = edge_refine::ROBUST_TUKEY;
+    edge_refine::Stats ps; const cv::Vec3f q = edge[f.side].refine(scene, g.pose, ps, c);
+    if (ps.accepted) g.pose = q;
+    measure(scene, g);
+    if (g.quality <= f.quality) return false;
+    f = g; return true;
+  }
+  void build(const cv::Mat &scene, EdgeMap &map, const Fit &f) const
+  {
+    const int r = (int)std::ceil(reach) + kSearchPx + (int)(kMapCap * kMapScale);
+    map.build(scene, std::max(check.min_grad, 0.4f * strength), cv::Rect(cvRound(f.pose[0]) - r, cvRound(f.pose[1]) - r, 2 * r, 2 * r));
+  }
+  float mapCost(const EdgeMap &map, const Fit &f) const
+  {
+    const float a = f.pose[2] * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
+    float sum = 0;
+    for (int i : sparse)
+    {
+      const auto &p = edge[f.side].points[i].p;
+      sum += map.at(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]);
+    }
+    return sum / sparse.size();
+  }
+  // The best poses within +-kSearchPx, +-kSearchDeg by distance to the nearest edge,
+  // refined; f becomes the best of them when it beats f.
+  // limit: give up before refining when nothing nearby costs less.
+  void searchNear(const cv::Mat &scene, EdgeMap &map, Fit &f, float limit = 1e9f, int starts = kStarts) const
+  {
+    build(scene, map, f);
+    struct Start { float cost; cv::Vec3f p; };
+    std::vector<Start> all;
+    const float dstep = std::min(1.5f, std::max(0.25f, (float)(kSearchStep / radius * 180.0 / CV_PI)));
+    const auto &pts = edge[f.side].points;
+    std::vector<cv::Point2f> q(sparse.size());
+    for (float da = -kSearchDeg; da <= kSearchDeg + 1e-3f; da += dstep)
+    {
+      const float a = (f.pose[2] + da) * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
+      for (size_t i = 0; i < sparse.size(); i++)
+      { const auto &p = pts[sparse[i]].p; q[i] = cv::Point2f(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]); }
+      for (int dy = -kSearchPx; dy <= kSearchPx; dy += kSearchStep) for (int dx = -kSearchPx; dx <= kSearchPx; dx += kSearchStep)
+      {
+        float sum = 0;
+        for (const auto &z : q) sum += map.at(z.x + dx, z.y + dy);
+        all.push_back({sum / q.size(), cv::Vec3f(f.pose[0] + dx, f.pose[1] + dy, f.pose[2] + da)});
+      }
+    }
+    const size_t keep = std::min<size_t>(all.size(), 400);   // only the best few are looked at
+    std::partial_sort(all.begin(), all.begin() + keep, all.end(), [](const Start &a, const Start &b) { return a.cost < b.cost; });
+    all.resize(keep);
+    if (all[0].cost > limit) return;
+    std::vector<cv::Vec3f> tried;
+    for (const auto &st : all)
+    {
+      if ((int)tried.size() >= starts || f.quality >= kGood) break;
+      bool near = false;
+      for (const auto &t : tried)
+        near |= std::hypot(t[0] - st.p[0], t[1] - st.p[1]) + std::fabs(t[2] - st.p[2]) * (float)(CV_PI / 180) * radius < 2.5f * kSearchStep;
+      if (near) continue;
+      tried.push_back(st.p);
+      Fit g; g.side = f.side; g.pose = st.p; refine(scene, g, 10);
+      if (g.quality > f.quality) f = g;
+    }
+  }
+};
+
+LiteLocator::LiteLocator() {}
+LiteLocator::~LiteLocator() {}
+bool LiteLocator::available() { return true; }
+
+bool LiteLocator::teach(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f origin, const Options &opt, std::string &err)
+{
+  p.reset();
+  if (gray.type() != CV_8UC1 || mask.type() != CV_8UC1 || gray.size() != mask.size()) { err = "bad template image or mask"; return false; }
+  const cv::Rect inner(8, 8, gray.cols - 16, gray.rows - 16);
+  const cv::Rect tight = cv::boundingRect(mask) & inner;
+  if (tight.width < 24 || tight.height < 24) { err = "the part region is empty or too small"; return false; }
+  cv::Rect box = cv::Rect(tight.x - kBoxMargin, tight.y - kBoxMargin, tight.width + 2 * kBoxMargin, tight.height + 2 * kBoxMargin) & inner;
+  std::lock_guard<std::mutex> lock(g_lite_mutex);
+  set_axis_convention();
+  try
+  {
+    std::unique_ptr<Impl> n(new Impl);
+    n->opt = opt;
+    sbmlite::Params hand = sbmlite::Params::environment();   // LITE_* stays a bench override
+    sbmlite::AutoParams::Teach t;
+    sbmlite::Params c;
+    // Does the region CUT the part (a localization ROI, an exclude area), or just
+    // say where it is? sbm-lite reads the part's polarity from the box border, and
+    // a region that hugs the part leaves it no background to read: dark parts came
+    // out "bright" and were then never found (ok29, ok222). And a sig360 silhouette
+    // is often 10-20 px off, which would cut a wire along its length (ok77, ok27).
+    // So the region is only handed on when it has work to do; otherwise a box
+    // round the whole part is taught, whose largest connected body is the part.
+    for (int grow = 0; ; grow++)
+    {
+      c = sbmlite::AutoParams::derive(gray, box, cv::Mat(), hand, t, false);
+      cv::Mat body, lab, st, ce;
+      cv::GaussianBlur(gray(box), body, cv::Size(5, 5), 1);
+      body = t.dark ? cv::Mat(body < 255 - t.foreground) : cv::Mat(body > t.foreground);
+      const int nl = cv::connectedComponentsWithStats(body, lab, st, ce);
+      int big = 0;
+      for (int i = 1; i < nl; i++) if (!big || st.at<int>(i, cv::CC_STAT_AREA) > st.at<int>(big, cv::CC_STAT_AREA)) big = i;
+      if (!big) { err = "no part found inside the region"; return false; }
+      const cv::Rect b(st.at<int>(big, 0), st.at<int>(big, 1), st.at<int>(big, 2), st.at<int>(big, 3));
+      const bool touches = b.x <= 2 || b.y <= 2 || b.br().x >= box.width - 2 || b.br().y >= box.height - 2;
+      const cv::Rect wider = cv::Rect(box.x - 40, box.y - 40, box.width + 80, box.height + 80) & inner;
+      if (!opt.region_cuts && touches && grow < 4 && wider != box) { box = wider; continue; }
+      n->masked = opt.region_cuts ||
+                  (!opt.region_loose && cv::countNonZero((lab == big) & mask(box)) < kEncloses * st.at<int>(big, cv::CC_STAT_AREA));
+      break;
+    }
+    const cv::Mat use = n->masked ? mask : cv::Mat();
+    if (n->masked)
+    {
+      sbmlite::AutoParams::Teach tm; c = sbmlite::AutoParams::derive(gray, box, mask, hand, tm, false);
+      if (tm.dark != t.dark) { err = "cannot tell part from background inside the localization region"; return false; }
+      t = tm;
+    }
+    if (!getenv("LITE_STEP")) c.step = std::min(c.step, kMaxStepDeg);
+    if (c.verifyCap < 0 && std::min(box.width, box.height) >= kSmallSide) c.verifyCap = kVerifyCap;
+    if (!getenv("LITE_LSQ")) c.lsq = 1;
+    c.autoParams = 2;     // values above as given; only the caliper teacher's settings are derived again
+    c.maxResults = 1;     // further parts are picked up below, by the same check as the first
+    c.sides = opt.face > 0 ? 1 : opt.face < 0 ? 2 : 3;
+    c.angleCentre = opt.angle_centre;
+    c.angleHalf = std::min(180.0f, std::max(0.0f, opt.angle_half));
+    n->engine.teach(gray, box, origin, c, use);
+    if (c.down >= kFineFrom)
+    {
+      sbmlite::Params f = c; f.down = c.down / 2;
+      n->fine.reset(new sbmlite::Engine); n->fine->teach(gray, box, origin, f, use);
+    }
+    n->cfg = c; n->dark = t.dark;
+
+    // Our own copy of the edge points, taught the way the engine teaches them.
+    edge_refine::Config ec;
+    ec.max_points = kEdgePoints; ec.foreground_threshold = t.foreground; ec.teach_grad = t.grad;
+    ec.teach_straight = t.straight; ec.min_grad = t.minGrad; ec.teach_spacing = t.spacing;
+    cv::Mat img = t.dark ? cv::Mat(255 - gray) : gray.clone();   // never in place: gray is the caller's
+    if (n->masked) img.setTo(0, mask == 0);
+    if (!n->edge[0].teach(img, origin, box, ec)) { err = "too few edge points for the final check"; return false; }
+    if (t.dark) for (auto &q : n->edge[0].points) q.n = -q.n;
+    // Points on the mask's border are not edges of the picture; measuring them there drops them.
+    edge_refine::Config sc = ec; sc.half = kPolishHalf;
+    if (n->edge[0].snap(gray, origin, sc) < 12) { err = "too few edge points for the final check"; return false; }
+    const double mirror[4] = {-1, 0, 0, 1};    // sbm-lite's mirror at axis 0
+    n->edge[1] = n->edge[0].transformed(mirror);
+    n->check = ec;
+    double rr = 0; std::vector<float> g;
+    cv::Mat bl, gx, gy; cv::GaussianBlur(gray, bl, cv::Size(5, 5), 1);
+    cv::Sobel(bl, gx, CV_32F, 1, 0, 3, 1.0 / 8); cv::Sobel(bl, gy, CV_32F, 0, 1, 3, 1.0 / 8);
+    const auto &pts = n->edge[0].points;
+    for (size_t i = 0; i < pts.size(); i++)
+    {
+      rr += pts[i].p.dot(pts[i].p); n->reach = std::max(n->reach, (float)cv::norm(pts[i].p));
+      const int x = cvRound(pts[i].p.x + origin.x), y = cvRound(pts[i].p.y + origin.y);
+      if (x >= 0 && y >= 0 && x < gray.cols && y < gray.rows) g.push_back(std::hypot(gx.at<float>(y, x), gy.at<float>(y, x)));
+      if ((int)i < kSearchPoints) n->sparse.push_back((int)i);   // farthest-point order: the first ones span the part
+    }
+    n->radius = (float)std::max(20.0, std::sqrt(rr / pts.size()));
+    if (!g.empty()) { std::nth_element(g.begin(), g.begin() + g.size() / 2, g.end()); n->strength = g[g.size() / 2]; }
+    p.swap(n);
+    return true;
+  }
+  catch (const std::exception &e) { err = e.what(); return false; }
+}
+
+bool LiteLocator::locate(const cv::Mat &scene, std::vector<Pose> &out, std::string &err) const
+{
+  out.clear();
+  if (!p) { err = "not taught"; return false; }
+  std::lock_guard<std::mutex> lock(g_lite_mutex);
+  try
+  {
+    // The coarse stage drops the right/bottom rows that do not fill a block; pad
+    // so a part touching that border is still searched.
+    cv::Mat f = scene;
+    const int block = 4 * p->cfg.down, pr = (block - scene.cols % block) % block, pb = (block - scene.rows % block) % block;
+    if (pr || pb) cv::copyMakeBorder(scene, f, 0, pb, 0, pr, cv::BORDER_REPLICATE);
+    typedef Impl::Fit Fit;
+    Impl::EdgeMap map;
+    auto fitOf = [&](const sbmlite::Pose &a) {
+      Fit t; t.side = a.flip ? 1 : 0; t.pose = cv::Vec3f(a.x, a.y, a.deg - (a.flip ? 180.0f : 0.0f)); p->measure(scene, t); return t; };
+    // Both the first answer and every rival go through the same check. The engine
+    // ranks by an 8 px block cost and refines within 16 px; what it reports can be
+    // 20 px off with a cost no different from a good one, so it is not believed.
+    auto settle = [&](Fit &t) { if (t.quality < kGood) p->refine(scene, t, 12); if (t.quality < kGood) p->searchNear(scene, map, t); };
+
+    std::vector<Fit> found;
+    const float apart = std::max(12.0f, 0.5f * p->radius);
+    auto anyGood = [&] { for (const auto &g : found) if (g.quality >= kGood) return true; return false; };
+    auto consider = [&](const sbmlite::Result &r) {
+    float bestCoarse = 0; for (const auto &a : r.candidates) bestCoarse = std::max(bestCoarse, a.score);
+    if (!r.poses.empty()) { Fit t = fitOf(r.poses[0]); settle(t); found.push_back(t); }
+    int tried = 0;
+    for (const auto &a : r.candidates)           // coarse score, best first
+    {
+      const bool good = anyGood();
+      if (a.score < (good ? kRivalShare : kDesperateShare) * bestCoarse) break;
+      if (tried >= (good ? kRivals * std::max(1, p->opt.max_results) : kDesperate)) break;
+      Fit t; t.side = a.flip ? 1 : 0; t.pose = cv::Vec3f(a.x, a.y, a.deg - (a.flip ? 180.0f : 0.0f));
+      int at = -1; bool same = false;
+      for (size_t i = 0; i < found.size(); i++)
+        if (std::hypot(found[i].pose[0] - t.pose[0], found[i].pose[1] - t.pose[1]) < apart)
+        { at = (int)i; same = found[i].side == t.side && std::fabs(wrap180(found[i].pose[2] - t.pose[2])) < kSameDeg; break; }
+      if (same) continue;
+      if (at < 0 && good && (int)found.size() >= p->opt.max_results) continue;
+      tried++;
+      // A coarse candidate is up to a block and half a step off: always search. It
+      // has to look at least about as good as the pose it competes with.
+      p->build(scene, map, t);
+      float limit = 1e9f;
+      for (const auto &g : found) if (g.quality >= kGood) limit = std::min(limit, (p->build(scene, map, g), p->mapCost(map, g)) + kCostSlack);
+      p->searchNear(scene, map, t, limit, limit < 1e9f ? kRivalStarts : kStarts);
+      if (at >= 0) { if (t.quality > found[at].quality + 0.01f) found[at] = t; }
+      else if (t.quality >= kMin) found.push_back(t);
+    }
+    };
+    consider(p->engine.locate(f));
+    if (!anyGood() && p->fine) consider(p->fine->locate(f));
+    std::stable_sort(found.begin(), found.end(), [](const Fit &a, const Fit &b) { return a.quality > b.quality; });
+    for (const auto &t : found)
+    {
+      if (t.quality < kMin || t.used < kMinShare * p->edge[t.side].points.size()) continue;
+      if ((int)out.size() >= p->opt.max_results) break;
+      bool dup = false;
+      for (const auto &o : out) dup |= std::hypot(o.x - t.pose[0], o.y - t.pose[1]) < apart;
+      if (dup) continue;
+      Pose o;
+      o.x = t.pose[0]; o.y = t.pose[1]; o.flip = t.side != 0;
+      o.deg = wrap180(t.pose[2] + (t.side ? 180.0f : 0.0f));
+      o.npts = (int)p->edge[t.side].points.size(); o.ninliers = t.used; o.residual = t.residual;
+      o.score = 100.0f * t.used / o.npts;
+      out.push_back(o);
+    }
+    return true;
+  }
+  catch (const std::exception &e) { err = e.what(); return false; }
+}
+
+std::string LiteLocator::describe() const
+{
+  if (!p) return "not taught";
+  char b[200];
+  std::snprintf(b, sizeof b, "%s part%s, down %d, step %.1f, sides %d, angle %.1f+-%.1f, max %d, %d check points",
+                p->dark ? "dark" : "bright", p->masked ? " (region cuts it)" : "", p->cfg.down, p->cfg.step, p->cfg.sides, p->cfg.angleCentre, p->cfg.angleHalf,
+                p->opt.max_results, (int)p->edge[0].points.size());
+  return b;
+}

@@ -164,6 +164,14 @@ function LocateNoteBanner() {
   // so. Amber, not red -- it locates, just not to the accuracy the def was
   // designed for.
   const isCoarse = note.code === 'coarse_only';
+  // The def asks for SBM lite and the standard matcher is running instead.
+  const isLiteOff = note.code === 'lite_off';
+  if (isLiteOff) return <div data-testid="locate-note-lite-off" style={{
+      background: '#ad6800', color: '#fff', padding: '4px 10px',
+      fontSize: 13, fontWeight: 600, display: 'flex', gap: 10, alignItems: 'center' }}>
+    <span>⚠ SBM lite 沒有啟用,目前用標準 SBM 定位</span>
+    <span style={{ fontWeight: 400, fontSize: 12, opacity: 0.9 }}>{note.reason}</span>
+  </div>;
   if (!isFallback && !isCoarse) return null;
   if (isCoarse) return <div data-testid="locate-note-coarse" style={{
       background: '#ad6800', color: '#fff', padding: '4px 10px',

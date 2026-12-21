@@ -367,6 +367,9 @@ export class InspectionEditorLogic {
                 edit_info.shape_match_scale = report.shape_match_scale;
               if (typeof report.shape_nms_angle === 'number')
                 edit_info.shape_nms_angle = report.shape_nms_angle;
+              // Which matcher the shape path uses. Only 'lite' is a choice; absent = SBM.
+              if (report.shape_locator === 'lite')
+                edit_info.shape_locator = 'lite';
               if (typeof report.shape_roi_spacing === 'number')
                 edit_info.shape_roi_spacing = report.shape_roi_spacing;
               if (typeof report.shape_trust_na === 'boolean')
@@ -2070,7 +2073,7 @@ export const DEF_SCOPED_EDIT_INFO_KEYS = [
   'morph_mode', 'morph_tps_lambda', 'morph_max_iter', 'morph_alpha',
   'shape_match_scale', 'shape_weak_thres', 'shape_strong_thres', 'shape_nms_angle',
   'shape_min_score', 'shape_trust_na', 'shape_trust_res_max', 'shape_roi_spacing',
-  'locating_engine', 'def_image_reg', 'roi_refine_points',
+  'locating_engine', 'shape_locator', 'def_image_reg', 'roi_refine_points',
   // The trained line2Dup set and its staleness flags: another def's features
   // are worse than none, because they train a matcher that then looks right.
   '__shape_cache', '__shape_stale', '__shape_lastGood',
@@ -2158,6 +2161,7 @@ export function Edit_info_Empty() {
     shape_trust_na: undefined,
     shape_trust_res_max: undefined,
     locating_engine: "sig360",      // "sig360" | "shape_based" (shape = line2Dup+ROI refine)
+    shape_locator: undefined,       // 'lite' = sbm-lite does the search of shape_based; undefined = SBM
     img: null,
     // True once TAKE has replaced the picture with a fresh capture: the saved
     // <def>.png is then no longer what is on screen, and must not be stamped
