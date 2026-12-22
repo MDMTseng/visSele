@@ -2645,6 +2645,7 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
   }
 
   EditDBInfoSync(edit_DB_info) {
+    this._hitsDirty = true;
     this.edit_DB_info = edit_DB_info;
     this.db_obj = edit_DB_info._obj;
     this.rUtil.setEditor_db_obj(this.db_obj);
@@ -2801,8 +2802,49 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
   }
 
 
+  // ONE DRAW PER SCREEN FRAME, however many are asked for.
+  //
+  // A finger drag asked twice per move -- once from the handler, once more when
+  // React had taken the change through the store -- and each one repaints the
+  // whole picture. On a Surface Go that is what the finger was waiting for.
   draw() {
-    this.draw_DEFCONF();
+    if (this._drawReq) return;
+    this._drawReq = requestAnimationFrame(() => {
+      this._drawReq = 0;
+      this.draw_DEFCONF();
+    });
+  }
+
+  cancelDraw() {
+    if (this._drawReq) cancelAnimationFrame(this._drawReq);
+    this._drawReq = 0;
+  }
+
+  resourceClean() {
+    this.cancelDraw();
+    clearTimeout(this._tarTimer);
+    super.resourceClean();
+  }
+
+  // Resizing clears the canvas, so this one is repainted at once: waiting for
+  // the next frame would show it blank.
+  resize(width, height) {
+    super.resize(width, height);
+    if (this._drawReq) { this.cancelDraw(); this.draw_DEFCONF(); }
+  }
+
+  // Tell the store about the shape being dragged, ten times a second at most.
+  //
+  // The canvas draws EditShape itself and does not wait for the store; only the
+  // property panel does, and every update renders the whole setup screen. The
+  // release commits the shape through SetShape, so nothing here can be lost.
+  emitEditTarDuringDrag() {
+    if (this._tarTimer) return;
+    this._tarTimer = setTimeout(() => {
+      this._tarTimer = 0;
+      if (this.EditShape != null && this.mouseStatus.status == 1)
+        this.EmitEvent(DefConfAct.Edit_Tar_Update(this.EditShape));
+    }, 100);
   }
   ctrlLogic() {
     this.ctrlLogic_DEFCONF();
@@ -2909,10 +2951,15 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
     // inspReport.shape_fingerprints at inspect-time. If the user edits the
     // def afterward, the current fingerprint won't match — skip those hits
     // rather than showing data that doesn't reflect the current params.
-    this.rUtil.cal_hits_by_id = {};
+    //
+    // Fingerprinting every shape is the dearest part of a draw, and nothing it
+    // reads changes between two store updates: done once per update.
     const rpt = this.edit_DB_info && this.edit_DB_info.inspReport;
     const single = rpt && rpt.reports && rpt.reports[0];
-    if (single) {
+    const hitsDirty = this._hitsDirty !== false;
+    this._hitsDirty = false;
+    if (hitsDirty) this.rUtil.cal_hits_by_id = {};
+    if (hitsDirty && single) {
       const fps = rpt.shape_fingerprints || {};
       // shapeDefFingerprint, the SAME function the reducer stamped with. This
       // was a second copy of the same seven-key literal, and two copies of a
@@ -2966,7 +3013,6 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
       // NOTE: verify the rotate SIGN and flip AXIS on target -- if the image
       // rotates the wrong way, flip the sign of `single.rotate`; if a flipped
       // match mirrors wrong, change `ctx.scale(1, flip)` to `ctx.scale(flip, 1)`.
-      console.log("single",single);
       const isLocReg = this.state &&
         this.state.substate === UI_SM_STATES.DEFCONF_MODE_LOC_REG_CREATE;
       const reg = this.edit_DB_info && this.edit_DB_info.def_image_reg;
@@ -3567,7 +3613,7 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
                     this.EditPoint.x = mouseOnCanvas2.x;
                     this.EditPoint.y = mouseOnCanvas2.y;
                   }
-                  this.EmitEvent(DefConfAct.Edit_Tar_Update(this.EditShape));
+                  this.emitEditTarDuringDrag();
                 }
               }
             }
