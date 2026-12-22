@@ -9274,8 +9274,14 @@ int ImgInspection_DefRead(MatchingEngine &me, cv::Mat &test1_cv, int repeatTime,
   return ret;
 }
 
+// OpenMP's thread count belongs to the thread that sets it, and inspections run
+// on several (the camera pipeline, the request handler): each sets it on entry.
+// 0 = leave it alone.
+static std::atomic<int> g_inspOmpThreads{0};
+
 int ImgInspection(MatchingEngine &me, cv::Mat &test1_cv, FeatureManager_BacPac *bacpac, CameraLayer *cam, int repeatTime = 1)
 {
+  if (int n = g_inspOmpThreads.load(std::memory_order_relaxed)) omp_set_num_threads(n);
   LOG_EVERY(100, "============w:%d h:%d====================cam:%p", test1_cv.cols, test1_cv.rows, cam);
   if (test1_cv.empty()) return -1;
   clock_t t = clock();
@@ -15100,7 +15106,7 @@ int mainLoop(bool realCamera = false)
     if (n > 0)
     {
       cv::setNumThreads(n);
-      omp_set_num_threads(n);
+      g_inspOmpThreads = n;   // applied where the inspection runs, see ImgInspection
     }
     LOGI("inspection threads: %d (%s; 0 = every core), OpenCV reports %d",
          n, src, cv::getNumThreads());

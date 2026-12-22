@@ -474,6 +474,10 @@ int FeatureManager_sig360_circle_line::FindFeatureReportIndex(FeatureReport_sig3
   return -1;
 }
 
+// 0: *vec is the feature's direction. -1: this kind of feature has none (a
+// circle, a point). -2: it has one, but not on this part -- the line was not
+// found, was not measured yet, or does not exist. A caller that can do without
+// a direction may only do so on -1: -2 is a failed measurement.
 int FeatureManager_sig360_circle_line::ParseMainVector(float flip_f, FeatureReport_sig360_circle_line_single &report, int feature_id, acv_XY *vec)
 {
   if (vec == NULL)
@@ -481,7 +485,7 @@ int FeatureManager_sig360_circle_line::ParseMainVector(float flip_f, FeatureRepo
   FEATURETYPE type;
   int idx = FindFeatureReportIndex(report, feature_id, &type);
   if (idx < 0)
-    return -1;
+    return -2;
   switch (type)
   {
 
@@ -491,8 +495,9 @@ int FeatureManager_sig360_circle_line::ParseMainVector(float flip_f, FeatureRepo
     return -1;
   case LINE:
   {
-    if ((*report.detectedLines)[idx].status ==
-        FeatureReport_sig360_circle_line_single::STATUS_NA)
+    const int line_status = (*report.detectedLines)[idx].status;
+    if (line_status == FeatureReport_sig360_circle_line_single::STATUS_NA ||
+        line_status == FeatureReport_sig360_circle_line_single::STATUS_UNSET)
     {
       return -2;
     }
@@ -513,7 +518,7 @@ int FeatureManager_sig360_circle_line::ParseMainVector(float flip_f, FeatureRepo
     acv_XY line_vec;
     int ret_val = ParseMainVector(flip_f, report, sPoint.def->data.anglefollow.target_id, &line_vec);
     if (ret_val < 0)
-      return -1;
+      return ret_val;
     float angle = sPoint.def->data.anglefollow.angleDeg * M_PI / 180;
     if (flip_f < 0)
       angle *= -1;
@@ -836,8 +841,16 @@ FeatureReport_judgeReport FeatureManager_sig360_circle_line::measure_process(Fea
     if (baseLine_id < 0)
       baseLine_id = judge.OBJ1_id;
     ret = ParseMainVector(flip_f, report, baseLine_id, &vec1);
+    if (ret == -2)
+    {
+      // The reference line exists but was not found on this part. The distance
+      // between the two points is NOT the distance asked for -- it is never
+      // smaller, so a part that is too short could read as good.
+      judgeReport.measured_val = NAN;
+      break;
+    }
     if (ret != 0)
-    { //OBJ1 have no direction
+    { // the reference has no direction (circle, point): point to point is meant
       judgeReport.measured_val = acvDistance(pt1, pt2);
     }
     else
@@ -979,7 +992,13 @@ FeatureReport_judgeReport FeatureManager_sig360_circle_line::measure_process(Fea
   {
     float USL = flip_f < 0 ? judgeReport.def->USL_b : judgeReport.def->USL;
     float LSL = flip_f < 0 ? judgeReport.def->LSL_b : judgeReport.def->LSL;
-    if (judgeReport.measured_val > USL ||
+    if (std::isnan(USL) || std::isnan(LSL))
+    {
+      // No limit to judge by. Every comparison with NaN is false, so this used
+      // to come out as SUCCESS: a part of any size passed. (Logged at parse.)
+      judgeReport.status = FeatureReport_sig360_circle_line_single::STATUS_NA;
+    }
+    else if (judgeReport.measured_val > USL ||
         judgeReport.measured_val < LSL)
     {
       judgeReport.status = FeatureReport_sig360_circle_line_single::STATUS_FAILURE;
@@ -2389,6 +2408,10 @@ int FeatureManager_sig360_circle_line::parse_judgeData(cJSON *judge_obj)
     judge.USL_b = JfetchStrNUM(judge_obj, "USL_b");
     judge.LSL_b = JfetchStrNUM(judge_obj, "LSL_b");
   }
+  if (std::isnan(judge.USL) || std::isnan(judge.LSL) ||
+      std::isnan(judge.USL_b) || std::isnan(judge.LSL_b))
+    LOGE("judge:%s id:%d has a missing limit (front %f..%f, back %f..%f): that side is reported NA",
+         judge.name, judge.id, judge.LSL, judge.USL, judge.LSL_b, judge.USL_b);
   
   pnum = JFetch_NUMBER(judge_obj, "ref[0].id");
   if (pnum == NULL)
@@ -6247,6 +6270,13 @@ int FeatureManager_sig360_circle_line::TreeExecution(int id,
     }
     if(rep.def->OBJ2_id>=0){
       TreeExecution(rep.def->OBJ2_id,
+        singleReport,eT,
+        calibCen, mmpp,cached_cos, cached_sin, flip_f);
+    }
+    // The reference line is a dependency like the two above. Orientation judges
+    // run before the rest of the tree and used to read it unmeasured.
+    if(rep.def->ref_baseLine_id>=0){
+      TreeExecution(rep.def->ref_baseLine_id,
         singleReport,eT,
         calibCen, mmpp,cached_cos, cached_sin, flip_f);
     }

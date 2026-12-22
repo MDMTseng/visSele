@@ -23,9 +23,8 @@
 // part -- which is what an operator who never opened the back-side panel already
 // believes is happening.
 //
-// Nothing is destroyed: the def FILE keeps its _b values. They are stripped from
-// the generated WIRE def only, so the core stops applying them too, and they
-// come back whole when this flag does.
+// NOT true, though it was written here: "the def FILE keeps its _b values". The
+// generator that calls this also makes the file, so saving a recipe drops them.
 export const BACK_SIDE_LIMITS_ENABLED = false;
 
 // The five keys the feature owns, in one place, so the flag and the strip cannot
@@ -41,5 +40,9 @@ export function stripBackSideLimits(node) {
   if (Array.isArray(node)) { node.forEach(stripBackSideLimits); return; }
   if (!node || typeof node !== 'object') return;
   BACK_SIDE_KEYS.forEach((k) => { if (k in node) delete node[k]; });
+  // The switch goes with its values. Left on, the core looked for USL_b/LSL_b,
+  // found none, and passed every flipped part whatever it measured (2026-12-23).
+  // Off, a flipped part is judged on the front limits, as said above.
+  if (node.back_value_setup) node.back_value_setup = false;
   Object.keys(node).forEach((k) => stripBackSideLimits(node[k]));
 }
