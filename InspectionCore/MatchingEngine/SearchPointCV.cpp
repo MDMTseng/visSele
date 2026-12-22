@@ -143,6 +143,66 @@ bool search_point_cv(const cv::Mat &gray, acv_XY pt, acv_XY searchDir,
   // then stopping early saves almost nothing and the rewrite is not worth its
   // risk. Nobody knew which, so it is measured before it is optimised.
   { mephase::Timer _g("sp_gather");
+  // FAST PATH WHEN THE WHOLE BAND IS IN THE IMAGE -- same samples, bit for bit.
+  //
+  // Measured 2026-12-22: on recipes with wide search points the gather was most
+  // of the inspection (ok18: 15 points, 1.7M samples, gather 35 ms of a 64 ms
+  // frame). The cost was not memory but four out-of-line vector calls per
+  // sample (acvVecAdd/acvVecMult live in vis_geom.cpp, no LTO) and the
+  // per-sample clip bookkeeping. Here the row and column terms are computed
+  // once with the SAME helpers, and the sample point is the same sum in the
+  // same order -- pt + (row + col) -- so every q, and so every grey value, is
+  // identical to the general loop below. No FMA can creep in: this file is
+  // built without -mfma.
+  //
+  // The band is a parallelogram and the image test a rectangle, so if the four
+  // corners are inside with a pixel to spare, every sample is: no clipping, no
+  // empty row, nothing for outClip to count. (Splitting rows across CV threads
+  // was tried and gained nothing: this already runs inside a parallel region,
+  // so the nested parallel_for_ ran serially -- 20.1 ms with 2 threads, 20.2
+  // with 1, on ok18.)
+  bool inside;
+  {
+    auto at = [&](int i, int j) {
+      return acvVecAdd(pt, acvVecAdd(acvVecMult(s, cs - i), acvVecMult(perp, (j - 1) - cp)));
+    };
+    const acv_XY c[4] = { at(0, 0), at(0, nPg - 1), at(nS - 1, 0), at(nS - 1, nPg - 1) };
+    inside = true;
+    for (const acv_XY &q : c)
+      if (!(q.x >= 2 && q.y >= 2 && q.x < gW - 3 && q.y < gH - 3)) inside = false;
+  }
+  const bool backlit = bacpac && bacpac->sampler;
+  if (inside)
+  {
+    std::vector<acv_XY> colOff(nPg);
+    for (int j = 0; j < nPg; j++) colOff[j] = acvVecMult(perp, (j - 1) - cp);
+    // cvUnsignedMap1Sampling written out with the Mat lookups taken out of the
+    // loop: same weights, same three lerps in the same order, so the same float.
+    const int ch = gray.channels();
+    const uint8_t *base = gray.data;
+    const size_t step = gray.step[0];
+    std::vector<acv_XY> rowOff(nS);
+    for (int i = 0; i < nS; i++) rowOff[i] = acvVecMult(s, cs - i);
+    auto sample = [&](int i, int j) {
+      const acv_XY q = pt + (rowOff[i] + colOff[j]);
+      const int rX = (int)q.x, rY = (int)q.y;
+      const float resX = q.x - rX, resY = q.y - rY;
+      const uint8_t *r0 = base + (size_t)rY * step + (size_t)rX * ch;
+      const uint8_t *r1 = r0 + step;
+      float c00 = r0[0], c01 = r0[ch], c10 = r1[0], c11 = r1[ch];
+      c00 += resX * (c01 - c00);
+      c10 += resX * (c11 - c10);
+      c00 += resY * (c10 - c00);
+      float v = c00;
+      if (backlit) v *= bacpac->sampler->sampleBackLightFactor_ImgCoord(q);
+      g.ptr<unsigned char>(i)[j] = !(v > 0) ? 0 : (v > 255 ? 255 : (unsigned char)(v + 0.5f));
+    };
+    // Walking the image along its rows instead (loops swapped when perp is
+    // nearer vertical) was tried: 17.7 ms either way on ok18, so the gather is
+    // bound by this arithmetic, about 10 ns a sample, not by memory.
+    for (int i = 0; i < nS; i++) for (int j = 0; j < nPg; j++) sample(i, j);
+  }
+  else
   for (int i = 0; i < nS; i++)
   {
     float searchCoord = cs - i;
