@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include "common_lib.h"   // base64_encode for the kept-sample image reply
 #include <unistd.h>
+#include <omp.h>       // omp_set_num_threads: the standard SBM matcher runs on OpenMP
 #include <time.h>
 #include <signal.h>
 
@@ -15070,16 +15071,39 @@ int mainLoop(bool realCamera = false)
   // With one thread the work has to happen on the calling thread. If insp_off
   // collapses while match's wall time holds or grows, it was parallelism all
   // along and there is no stall to find. If insp_off survives, it is real.
+  //
+  // HOW MANY CORES THE INSPECTION MAY TAKE, per machine (2026-12-22).
+  //
+  // machine_setting.json "cv_threads": 1, 2, ... or 0 for every core. Absent
+  // means 2. Read once here, at start-up, because changing OpenCV's pool while
+  // a frame is being inspected on another thread is not something it promises
+  // to survive -- the settings page says the change applies after a restart.
+  //
+  // Why not "every core" as before: this OpenCV uses TBB and, left alone,
+  // takes all of them (8 on the i5-8250U bench). On a weak machine that also
+  // runs other programs, the inspection then competes with them for every
+  // core. And more threads did not even make it faster: locating with lite on
+  // 2 pinned CPUs took a median 2.62 ms against 3.77 with 8 threads
+  // contending. 1 is for machines that must leave room for other work.
+  //
+  // The same number goes to OpenMP, which the standard SBM matcher uses.
+  // INSP_CV_THREADS in the environment still wins, for benches.
   {
-    const char *e = getenv("INSP_CV_THREADS");
-    if (e)
+    int n = 2; const char *src = "default";
+    if (cJSON *ms = ReadJson("data/machine_setting.json"))
     {
-      const int n = atoi(e);
-      cv::setNumThreads(n);
-      LOGI("OpenCV threads pinned to %d (was default %d)", n, cv::getNumThreads());
+      if (double *v = JFetch_NUMBER(ms, "cv_threads"))
+        if (*v >= 0 && *v <= 64) { n = (int)*v; src = "machine_setting.json"; }
+      cJSON_Delete(ms);
     }
-    else
-      LOGI("OpenCV threads: default %d", cv::getNumThreads());
+    if (const char *e = getenv("INSP_CV_THREADS")) { n = atoi(e); src = "INSP_CV_THREADS"; }
+    if (n > 0)
+    {
+      cv::setNumThreads(n);
+      omp_set_num_threads(n);
+    }
+    LOGI("inspection threads: %d (%s; 0 = every core), OpenCV reports %d",
+         n, src, cv::getNumThreads());
   }
   std::thread _perifWatchdogThread(PerifWatchdogThread, &terminationFlag);
   std::thread _slowFrameSaveThread(SlowFrameSaveThread, &terminationFlag);

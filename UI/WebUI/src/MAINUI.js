@@ -1612,6 +1612,25 @@ const Setui_UI=({machCusSetting,onMachCusSettingUpdate,onExtraCtrlUpdate})=>{
       );
     })()}
 
+    <Divider>檢測執行緒</Divider>
+
+    {/* How many CPU cores the inspection may take. Read by the core ONCE, at
+        start-up (data/machine_setting.json "cv_threads"; absent = 2, 0 = every
+        core), because resizing OpenCV's pool under a running frame is not safe.
+        1 is for a weak machine that must leave room for other programs. */}
+    <div style={{ marginBottom: 12 }}>
+      <span style={{ display: 'inline-block', minWidth: 210 }}>檢測可用的核心數</span>
+      <Select style={{ width: 230 }}
+        value={st_machine_custom_setting.cv_threads === undefined ? 2 : st_machine_custom_setting.cv_threads}
+        onChange={(v) => set_st_machine_custom_setting({ ...st_machine_custom_setting, cv_threads: v })}
+        options={[
+          { value: 1, label: '1（弱機器，讓出 CPU 給其他程式）' },
+          { value: 2, label: '2（預設）' },
+          { value: 0, label: '全部核心' },
+        ]} />
+      <div style={{ fontSize: 12, color: '#888', marginTop: 4 }}>存檔後重新啟動程式才會生效</div>
+    </div>
+
     <Divider>後端位址</Divider>
 
     {/* These three arrive in machine_setting.json and, until now, could only be
