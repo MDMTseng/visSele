@@ -1,3 +1,4 @@
+#include "envcache.h"
 #include "LiteLocator.h"
 #include "sbmlite.h"
 #include "sbmlite_auto.h"
@@ -9,6 +10,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <mutex>
+#include <immintrin.h>
+#include <chrono>
 
 namespace {
 // sbm-lite's pixel-scan and verify buffers are process-global ("serial API").
@@ -97,6 +100,25 @@ void set_axis_convention()
 float wrap180(float a) { a = std::fmod(a + 180.0f, 360.0f); if (a < 0) a += 360.0f; return a - 180.0f; }
 }
 
+// sum[v][u] += m[k][v * row + u] over k in order, u < 16 (column 15 is spare): the scalar loop lane for lane.
+// The window's 16th column is inside the map's border.
+__attribute__((target("avx2"))) static void windowSumsKernel(const float *const *m, int np, size_t row, float (*sum)[kSearchSide + 1])
+{
+  for (int v = 0; v < kSearchSide; v++)
+  {
+    __m256 a = _mm256_setzero_ps(), b = _mm256_setzero_ps();
+    for (int k = 0; k < np; k++) { const float *p = m[k] + v * row; a = _mm256_add_ps(a, _mm256_loadu_ps(p)); b = _mm256_add_ps(b, _mm256_loadu_ps(p + 8)); }
+    _mm256_storeu_ps(sum[v], a); _mm256_storeu_ps(sum[v] + 8, b);
+  }
+}
+static bool windowSumsAvx2(const float *const *m, int np, size_t row, float (*sum)[kSearchSide + 1])
+{
+  static const bool ok = __builtin_cpu_supports("avx2") && !envcache::get("LITE_SCALAR_WINDOW");
+  if (!ok) return false;
+  windowSumsKernel(m, np, row, sum); return true;
+}
+static_assert(kSearchSide + 1 == 16, "two vectors a row");
+
 struct LiteLocator::Impl
 {
   sbmlite::Engine engine;
@@ -149,21 +171,62 @@ struct LiteLocator::Impl
     {
       const int rows = src.rows / kMapScale, cols = src.cols / kMapScale;
       const int a = std::max(0, from - kHalo), n = std::min(rows, to + kHalo) - a;
-      cv::Mat s, gx, gy;
-      cv::resize(src.rowRange(a * kMapScale, (a + n) * kMapScale), s, cv::Size(cols, n), 0, 0, cv::INTER_AREA);
-      cv::Sobel(s, gx, CV_16S, 1, 0, 3); cv::Sobel(s, gy, CV_16S, 0, 1, 3);
+      // cv::resize(INTER_AREA) to a quarter is the rounded 4x4 box mean, and of cv::Sobel(3x3, BORDER_REFLECT_101)
+      // only |gx| + |gy| > gate is used: both done here, without OpenCV's per-call filter set-up.
+      static thread_local cv::Mat s; static thread_local std::vector<uint8_t> edge; static thread_local std::vector<int> xl, xr;
+      const cv::Mat in = src.rowRange(a * kMapScale, (a + n) * kMapScale);
+      s.create(n, cols, CV_8U);
+      // OpenCV's area-fast path: the 4x4 sum times 1/16, rounded half to even
+      static thread_local std::vector<uint16_t> colsum; colsum.resize(4 * cols);
+      for (int y = 0; y < n; y++)
+      {
+        const uint8_t *r0 = in.ptr<uint8_t>(4 * y), *r1 = in.ptr<uint8_t>(4 * y + 1), *r2 = in.ptr<uint8_t>(4 * y + 2), *r3 = in.ptr<uint8_t>(4 * y + 3);
+        uint16_t *cs = colsum.data();
+        for (int j = 0; j < 4 * cols; j++) cs[j] = (uint16_t)(r0[j] + r1[j] + r2[j] + r3[j]);
+        uint8_t *o = s.ptr<uint8_t>(y);
+        for (int x = 0; x < cols; x++)
+        {
+          const int t = cs[4 * x] + cs[4 * x + 1] + cs[4 * x + 2] + cs[4 * x + 3];
+          const int q = t >> 4, rem = t & 15;
+          o[x] = (uint8_t)(q + (rem > 8 || (rem == 8 && (q & 1))));
+        }
+      }
+      edge.resize(size_t(n) * cols); xl.resize(cols); xr.resize(cols);
+      for (int x = 0; x < cols; x++) { xl[x] = x ? x - 1 : (cols > 1 ? 1 : 0); xr[x] = x + 1 < cols ? x + 1 : (cols > 1 ? cols - 2 : 0); }
+      for (int y = 0; y < n; y++)
+      {
+        const uint8_t *p = s.ptr<uint8_t>(y ? y - 1 : (n > 1 ? 1 : 0)), *c = s.ptr<uint8_t>(y), *q = s.ptr<uint8_t>(y + 1 < n ? y + 1 : (n > 1 ? n - 2 : 0));
+        uint8_t *e = edge.data() + size_t(y) * cols;
+        const auto at = [&](int x, int l, int r) {
+          const int gx = (p[r] - p[l]) + 2 * (c[r] - c[l]) + (q[r] - q[l]);
+          const int gy = (q[l] - p[l]) + 2 * (q[x] - p[x]) + (q[r] - p[r]);
+          return (uint8_t)(std::abs(gx) + std::abs(gy) > gate); };
+        e[0] = at(0, xl[0], xr[0]);
+        for (int x = 1; x < cols - 1; x++) e[x] = at(x, x - 1, x + 1);
+        if (cols > 1) e[cols - 1] = at(cols - 1, xl[cols - 1], xr[cols - 1]);
+      }
+      static const bool check = envcache::get("LITE_MAP_BUILD_CHECK") != nullptr;
+      if (check)
+      {
+        cv::Mat s2, gx, gy;
+        cv::resize(in, s2, cv::Size(cols, n), 0, 0, cv::INTER_AREA);
+        if (cv::countNonZero(s2 != s)) { fprintf(stderr, "MAPCHECK resize\n"); abort(); }
+        cv::Sobel(s2, gx, CV_16S, 1, 0, 3); cv::Sobel(s2, gy, CV_16S, 0, 1, 3);
+        for (int y = 0; y < n; y++) for (int x = 0; x < cols; x++)
+          if ((std::abs((int)gx.at<short>(y, x)) + std::abs((int)gy.at<short>(y, x)) > gate) != (edge[size_t(y) * cols + x] != 0)) { fprintf(stderr, "MAPCHECK sobel\n"); abort(); }
+      }
       // cv::distanceTransform(DIST_L2, 3), the same 16.16 weights and the same numbers,
       // with the three neighbours of the row above taken a vector at a time.
       const int hv = cvRound(0.955f * 65536), diag = cvRound(1.3693f * 65536), far = 1 << 28;
       cv::Mat work(n + 2, cols + 2, CV_32S, cv::Scalar(far));
       for (int y = 0; y < n; y++)
       {
-        const short *u = gx.ptr<short>(y), *v = gy.ptr<short>(y);
+        const uint8_t *e = edge.data() + size_t(y) * cols;
         const int *up = work.ptr<int>(y) + 1; int *d = work.ptr<int>(y + 1) + 1;
         for (int x = 0; x < cols; x++)
         {
           const int near = std::min(up[x] + hv, std::min(up[x - 1], up[x + 1]) + diag);
-          d[x] = std::abs((int)u[x]) + std::abs((int)v[x]) > gate ? 0 : near;
+          d[x] = e[x] ? 0 : near;
         }
         for (int x = 0, left = far; x < cols; x++) d[x] = left = std::min(d[x], left + hv);
       }
@@ -197,7 +260,7 @@ struct LiteLocator::Impl
       const int rows = r.height / kMapScale, cols = r.width / kMapScale, t = std::max(1, (int)std::lround(gate * 8));
       dist.create(rows + 2 * kPad, cols + 2 * kPad, CV_32F);
       dist.rowRange(0, kPad).setTo(kMapCap); dist.rowRange(kPad + rows, rows + 2 * kPad).setTo(kMapCap);
-      const int bands = std::max(1, std::min(cv::getNumThreads(), rows / (4 * kHalo)));
+      const int bands = std::max(1, std::min(std::min(2, cv::getNumThreads()), rows / (4 * kHalo)));
       cv::parallel_for_(cv::Range(0, bands), [&](const cv::Range &part) {
         for (int i = part.start; i < part.end; i++) band(scene(r), rows * i / bands, rows * (i + 1) / bands, t);
       }, bands);
@@ -331,12 +394,14 @@ struct LiteLocator::Impl
     {
       const float a = (f.pose[2] + da) * (float)(CV_PI / 180), c = std::cos(a), s = std::sin(a);
       float sum[kSearchSide][kSearchSide + 1] = {};
+      const float *ms[kSearchPoints]; int np = 0;
       for (int i : sparse)
       {
         const auto &p = pts[i].p;
-        const float *m = map.cell(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]) - kSearchCells * row - kSearchCells;
-        for (int v = 0; v < kSearchSide; v++, m += row) for (int u = 0; u < kSearchSide; u++) sum[v][u] += m[u];
+        ms[np++] = map.cell(c * p.x - s * p.y + f.pose[0], s * p.x + c * p.y + f.pose[1]) - kSearchCells * row - kSearchCells;
       }
+      if (!windowSumsAvx2(ms, np, row, sum))
+        for (int k = 0; k < np; k++) { const float *m = ms[k]; for (int v = 0; v < kSearchSide; v++, m += row) for (int u = 0; u < kSearchSide; u++) sum[v][u] += m[u]; }
       for (int v = 0; v < kSearchSide; v++) for (int u = 0; u < kSearchSide; u++)
         all.push_back({sum[v][u] / sparse.size(), cv::Vec3f(f.pose[0] + (u - kSearchCells) * kSearchStep, f.pose[1] + (v - kSearchCells) * kSearchStep, f.pose[2] + da)});
     }
@@ -554,7 +619,7 @@ bool LiteLocator::teach(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f or
 {
   p.reset();
   if (gray.type() != CV_8UC1 || mask.type() != CV_8UC1 || gray.size() != mask.size()) { err = "bad template image or mask"; return false; }
-  const char *hand = getenv("LITE_SHRINK");
+  const char *hand = envcache::get("LITE_SHRINK");
   const cv::Rect part = cv::boundingRect(mask) & cv::Rect(0, 0, gray.cols, gray.rows);
   const int longSide = std::max(part.width, part.height), shortSide = std::min(part.width, part.height);
   if (hand ? atoi(hand) == kShrink : (longSide >= kShrinkPart && shortSide >= kShrinkSide))
@@ -597,7 +662,7 @@ bool LiteLocator::teachAt(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f 
     std::unique_ptr<Impl> n(new Impl);
     n->opt = opt;
     sbmlite::Params hand = sbmlite::Params::environment();   // LITE_* stays a bench override
-    if (coarse) { if (!getenv("LITE_DOWN")) hand.down = coarse; if (!getenv("LITE_SMALL")) hand.small = 0; }
+    if (coarse) { if (!envcache::get("LITE_DOWN")) hand.down = coarse; if (!envcache::get("LITE_SMALL")) hand.small = 0; }
     sbmlite::AutoParams::Teach t;
     sbmlite::Params c;
     // Does the region CUT the part (a localization ROI, an exclude area), or just
@@ -632,13 +697,13 @@ bool LiteLocator::teachAt(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f 
       if (tm.dark != t.dark) { err = "cannot tell part from background inside the localization region"; return false; }
       t = tm;
     }
-    if (!getenv("LITE_STEP")) c.step = std::min(c.step, kMaxStepDeg);
+    if (!envcache::get("LITE_STEP")) c.step = std::min(c.step, kMaxStepDeg);
     if (c.verifyCap < 0 && std::min(box.width, box.height) >= kSmallSide) c.verifyCap = kVerifyCap;
-    if (!getenv("LITE_LSQ")) c.lsq = 1;
-    if (!getenv("LITE_PLATEAU")) c.plateau = 1;
-    if (!getenv("LITE_THREADS")) c.threads = std::max(1, cv::getNumThreads());   // the answer does not depend on it
+    if (!envcache::get("LITE_LSQ")) c.lsq = 1;
+    if (!envcache::get("LITE_PLATEAU")) c.plateau = 1;
+    if (!envcache::get("LITE_THREADS")) c.threads = std::max(1, std::min(2, cv::getNumThreads()));   // at most 2 threads   // the answer does not depend on it
     // Both sides come back and are compared here, on more points than the engine has.
-    if (coarse && !getenv("LITE_SIDE_RULE")) c.sideRule = 2;
+    if (coarse && !envcache::get("LITE_SIDE_RULE")) c.sideRule = 2;
     c.autoParams = 2;     // values above as given; only the caliper teacher's settings are derived again
     c.maxResults = 1;     // further parts are picked up below, by the same check as the first
     c.sides = opt.face > 0 ? 1 : opt.face < 0 ? 2 : 3;
@@ -696,7 +761,28 @@ bool LiteLocator::locate(const cv::Mat &full, std::vector<Pose> &out, std::strin
     // The coarse stage drops the right/bottom rows that do not fill a block; pad
     // so a part touching that border is still searched.
     cv::Mat scene = full;
-    if (p->shrink > 1) scene = p->small = sbmlite::boxDown(full(cv::Rect(0, 0, full.cols / p->shrink * p->shrink, full.rows / p->shrink * p->shrink)), p->shrink);
+    if (p->shrink > 1)
+    {
+      // Whole output rows per band, so the bands do not show in the result; the buffer is kept.
+      const int k = p->shrink, rows = full.rows / k, cols = full.cols / k;
+      const cv::Mat src = full(cv::Rect(0, 0, cols * k, rows * k));
+      const sbmlite::X86Kernels *kx = k == 4 ? sbmlite::x86Kernels() : nullptr;
+      const int bands = std::min(2, std::max(1, cv::getNumThreads()));
+      if (kx && bands > 1 && rows >= 64)
+      {
+        p->small.create(rows, cols, CV_8U);
+        cv::parallel_for_(cv::Range(0, bands), [&](const cv::Range &part) {
+          for (int i = part.start; i < part.end; i++)
+          {
+            const int a = rows * i / bands, b = rows * (i + 1) / bands;
+            cv::Mat o = p->small.rowRange(a, b);
+            sbmlite::box4X86(src.rowRange(a * k, b * k), o, *kx);
+          }
+        }, bands);
+      }
+      else p->small = sbmlite::boxDown(src, k);
+      scene = p->small;
+    }
     cv::Mat f = scene;
     const int block = 4 * p->cfg.down, pr = (block - scene.cols % block) % block, pb = (block - scene.rows % block) % block;
     if (pr || pb)   // into a buffer that is kept: fresh pages for 5 MB cost more than the copy (locate holds g_lite_mutex)
