@@ -54,6 +54,9 @@ export const B = {
   include_range: { min: 0, step: 0.001 },
   manual_offset: { step: 0.001 },          // SIGNED -- see the note above
   rel_strength:  { min: 0, max: 1, step: 0.05 },
+  sigma:         { min: 0, max: 20, step: 0.5 },    // px
+  span:          { min: 2, max: 64, step: 1 },      // px; EDGE_SPAN_MIN / _MAX in EdgeSelect.h
+  centroid:      { min: 0, max: 0.95, step: 0.05 }, // EDGE_CENTROID_MAX
 
   // ---- geometry ----------------------------------------------------------
   margin:      { min: EPS, step: 0.01 },   // search half-depth / region size

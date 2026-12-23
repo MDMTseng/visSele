@@ -36,6 +36,9 @@ export default {
         include_range:"納入範圍",
         manual_offset:"人工偏移",
         rel_strength:"相對強度門檻",
+        sigma_px:"平滑 px",
+        span_px:"跳格 px",
+        centroid_share:"質心門檻",
         // Dropdown VALUES. Prefixed because the stored value stays English and
         // some of them collide with a field name ("nth" is both a rule and a
         // field).

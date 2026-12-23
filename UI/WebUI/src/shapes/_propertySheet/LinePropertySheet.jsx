@@ -14,6 +14,7 @@
 import { caliperConfigProblem, CALIPER_MIN_COUNT_LINE } from '../_caliperFields';
 import { EDGE_MIN_STRENGTH } from '../_caliperSeed';
 import { EdgeProfileView } from './EdgeProfileView.jsx';
+import { EdgeProfileFields } from './EdgeProfileFields.jsx';
 import { B } from './bounds';
 import React, { useEffect } from 'react';
 import {
@@ -162,6 +163,7 @@ export function LinePropertySheet({ shape, onUpdate, dict, dictTheme = 'line', l
         <NumberField {...B.min_strength} label={t('min_strength')} value={shape.edge?.min_strength}
           onCommit={(min_strength) => updateSub('edge', { min_strength })}
           tweak ={defaultTweak}/>
+        <EdgeProfileFields edge={shape.edge} t={t} onChange={(patch) => updateSub('edge', patch)} />
         {onProbeEdges && <EdgeProfileView
           profile={edgeProfile} busy={probeBusy} note={probeNote}
           shape={shape} mmpp={mmpp} onApply={(patch) => onUpdate({ ...shape, ...patch })}

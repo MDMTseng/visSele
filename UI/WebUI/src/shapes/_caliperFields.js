@@ -107,6 +107,12 @@ export function edgeField({ method = 'strongest', polarity = 'falling', min_stre
       min_rows:     'input-number',
       // across-edge Gaussian before differencing, px; 0 = none (line/arc only)
       sigma:        'input-number',
+      // px between the two profile samples that are subtracted; <= 2 is the
+      // plain central difference (line/arc only)
+      span:         'input-number',
+      // 0 = parabola at the peak; > 0 = centroid of the hump down to this share
+      // of it. The core uses 0.3 when span > 2 and this is unset.
+      centroid:     'input-number',
     } : undefined,
     derive: (shape) => (shape.locating === 'caliper') ? {
       method, polarity, nth: 0, min_strength,

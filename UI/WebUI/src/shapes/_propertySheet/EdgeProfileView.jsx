@@ -29,27 +29,7 @@
 // sentence underneath it.
 import React, { useMemo, useRef, useState } from 'react';
 import { INPUT_STYLE, STEP_BTN_STYLE } from './primitives.jsx';
-import { edgeAuto, edgeAutoPatch } from '../_edgeAuto.js';
-
-// A peak is a local maximum of the signed gradient on the side the polarity
-// selects -- the same rule edge_select applies, so what is counted here is what
-// the core would pick, not an approximation of it.
-function peaksOf(g, polarity) {
-  const out = [];
-  for (let i = 1; i < g.length - 1; i++) {
-    const v = polarity === 'rising' ? g[i]
-            : polarity === 'falling' ? -g[i]
-            : Math.abs(g[i]);
-    const a = polarity === 'rising' ? g[i - 1]
-            : polarity === 'falling' ? -g[i - 1]
-            : Math.abs(g[i - 1]);
-    const b = polarity === 'rising' ? g[i + 1]
-            : polarity === 'falling' ? -g[i + 1]
-            : Math.abs(g[i + 1]);
-    if (v > 0 && v >= a && v >= b) out.push({ i, v });
-  }
-  return out;
-}
+import { edgeAuto, edgeAutoPatch, peaksOf, effectiveCentroid } from '../_edgeAuto.js';
 
 // THE PLOT IS DRAWN AT A FIXED SIZE AND DISPLAYED AT THE PANEL'S.
 //
@@ -244,6 +224,7 @@ export function EdgeProfileView({ profile, minStrength, polarity = 'falling',
   }, [profile]);
 
   // CALIPER (line/arc): every caliper's across-edge gradient, on one scale.
+  const share = effectiveCentroid(shape?.edge);
   const model = useMemo(() => {
     if (!profile || !profile.g || !profile.g.length) return null;
     const g = profile.g;
@@ -257,7 +238,7 @@ export function EdgeProfileView({ profile, minStrength, polarity = 'falling',
     // set too low would let win instead.
     const best = [], runner = [];
     for (const one of g) {
-      const p = peaksOf(one, polarity).map((q) => q.v).sort((a, b) => b - a);
+      const p = peaksOf(one, polarity, share).map((q) => q.v).sort((a, b) => b - a);
       best.push(p.length ? p[0] : 0);
       runner.push(p.length > 1 ? p[1] : 0);
     }
@@ -282,7 +263,7 @@ export function EdgeProfileView({ profile, minStrength, polarity = 'falling',
     if (signal > 0) suggest = Math.min(suggest, signal * 0.85);
     return { g, peak: peak || 1, n, best, signal, noise, clean,
              suggest: Math.max(0, Math.round(suggest)) };
-  }, [profile, polarity]);
+  }, [profile, polarity, share]);
 
   // The controls are identical for both plots, so they are written once.
   const controls = (maxV, suggestV, footer) => <>

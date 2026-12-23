@@ -67,6 +67,8 @@ import { nextFreeName, takenNamesFrom } from 'UTIL/defNaming.mjs';
 import { mmppFromLensCalib } from 'UTIL/mmppRule.mjs';
 import { convertShapeForShapeBased } from './shapes/_caliperSeed';
 import { edgeAutoCaliper, edgeAutoSearchPoint } from './shapes/_edgeAuto.js';
+import { EdgeHealthDialog } from './component/EdgeHealthDialog.jsx';
+import { naReasonText } from './UTIL/naReason.js';
 import { 
   VerticalAlignTopOutlined,
   ThunderboltOutlined,
@@ -2393,6 +2395,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
   
   const [fileSavingCallBack,setFileSavingCallBack]=useState(undefined);
   const [waitForSnapFlag,setWaitForSnapFlag]=useState(false);
+  const [healthOpen,setHealthOpen]=useState(false);
   const savingRef = useRef(false);   // a def write is waiting for the core's answer
   const dispatch = useDispatch();
   const ACT_EXIT=(arg) =>dispatch(UIAct.EV_UI_ACT(UIAct.UI_SM_EVENT.EXIT)) ;
@@ -3949,6 +3952,14 @@ function DEFCONF_MODE_NEUTRAL_UI({})
       iconType={<ThunderboltOutlined />}
       dict={DICT}
       addClass="layout palatte-purple-8 vbox width12"
+      key="HEALTH"
+      data-testid="edge-health"
+      text="設定健檢" onClick={() => setHealthOpen(true)} />,
+
+    <BASE_COM.IconButton
+      iconType={<ThunderboltOutlined />}
+      dict={DICT}
+      addClass="layout palatte-purple-8 vbox width12"
       key="NOW"
       data-testid="quick-verify"
       text="快速驗證" onClick={() => {
@@ -3997,6 +4008,8 @@ function DEFCONF_MODE_NEUTRAL_UI({})
 
   ]);
 
+
+  if (healthOpen) MenuSet.push(<EdgeHealthDialog key="EdgeHealthDialog" onClose={() => setHealthOpen(false)} />);
 
   let DefFileFolder = defModelPath.substr(0, defModelPath.lastIndexOf('/') + 1);
   if (fileSelectedCallBack !== undefined) {
@@ -4891,7 +4904,7 @@ class APP_DEFCONF_MODE extends React.Component {
                         if (mod_shape && mod_shape.inspection_status === BPG_Protocol.INSPECTION_STATUS.NA) {
                           Modal.warning({
                             title: 'CHECK:' + (mod_shape.name || ('id ' + mod_shape.id)) + ' 量不到',
-                            content: mod_shape.na_reason
+                            content: naReasonText(mod_shape.na_reason)
                               || '核心沒有給原因。線被拖離邊緣超過 margin 時,caliper 掃不到邊就是這個結果。',
                           });
                         }

@@ -23,15 +23,40 @@
 
 const sq = (v) => v * v;
 
+// The core's own rule for when a position is a hump centroid (EdgeSelect.h,
+// edge_effective_centroid): asked for, or forced by a wide span. 0 = parabola.
+export const EDGE_SPAN_MIN = 2;
+export const EDGE_SPAN_CENTROID = 0.3;
+export function effectiveCentroid(edge = {}) {
+  const c = Number(edge.centroid) || 0;
+  if (c > 0) return Math.min(c, 0.95);
+  return (Number(edge.span) || 0) > EDGE_SPAN_MIN ? EDGE_SPAN_CENTROID : 0;
+}
+
 // Local maxima of the polarity-selected gradient -- edge_select's own rule.
-function peaksOf(g, polarity) {
+// With `share` > 0, one candidate per hump: the strongest maximum claims its
+// neighbours down to that share of itself, so ripples on one flat top do not
+// count as competing edges.
+export function peaksOf(g, polarity, share = 0) {
   const f = polarity === 'rising' ? (v) => v : polarity === 'falling' ? (v) => -v : Math.abs;
   const out = [];
   for (let i = 1; i < g.length - 1; i++) {
     const v = f(g[i]), a = f(g[i - 1]), b = f(g[i + 1]);
     if (v > 0 && v >= a && v >= b && (v > a || v > b)) out.push({ i, v });
   }
-  return out;
+  if (!(share > 0)) return out;
+  const taken = new Uint8Array(g.length), humps = [];
+  for (const p of out.slice().sort((p, q) => q.v - p.v)) {
+    if (taken[p.i]) continue;
+    const sgn = Math.sign(g[p.i]), cut = share * p.v;
+    let l = p.i, r = p.i;
+    while (l > 0 && !taken[l - 1] && g[l - 1] * sgn > cut) l--;
+    while (r < g.length - 1 && !taken[r + 1] && g[r + 1] * sgn > cut) r++;
+    let sw = 0, sx = 0;
+    for (let i = l; i <= r; i++) { const w = g[i] * sgn - cut; sw += w; sx += w * i; taken[i] = 1; }
+    humps.push({ i: sw > 0 ? Math.round(sx / sw) : p.i, v: p.v });
+  }
+  return humps.sort((p, q) => p.i - q.i);
 }
 
 // Full width at half maximum of the |grad| bump around sample i, in samples.
@@ -65,6 +90,7 @@ export function edgeAutoCaliper(profile, edge = {}) {
   if (!g || !g.length || !g[0].length || !(profile.step > 0)) return null;
   const n = g[0].length, c = (n - 1) / 2;         // taught edge = centre sample
   const step = profile.step;
+  const share = effectiveCentroid(edge);
   // How far from the centre the taught edge may sit in the picture: the
   // primitive is placed by hand, and the picture is the one it was placed on.
   const near = Math.max(3, Math.round(Math.min(0.25 * n, 6 / step)));
@@ -75,7 +101,7 @@ export function edgeAutoCaliper(profile, edge = {}) {
   const taught = [];                                 // per caliper: {i, v, sign}
   for (const one of g) {
     let best = null;
-    for (const p of peaksOf(one, 'any')) {
+    for (const p of peaksOf(one, 'any', share)) {
       if (Math.abs(p.i - c) > near) continue;
       // nearer wins unless a clearly stronger one is also near
       const score = p.v / (1 + sq((p.i - c) / near));
@@ -95,7 +121,7 @@ export function edgeAutoCaliper(profile, edge = {}) {
     if (!t || t.sign !== sgn) { missing++; return; }
     signal = Math.min(signal, t.v);
     fwhm += fwhmAt(one, t.i); nF++;
-    for (const p of peaksOf(one, polarity)) {
+    for (const p of peaksOf(one, polarity, share)) {
       if (p.i === t.i) continue;
       noise = Math.max(noise, p.v);
       // a competitor that the floor cannot remove has to be kept out by L
@@ -109,7 +135,8 @@ export function edgeAutoCaliper(profile, edge = {}) {
   // width keeps one maximum on it without moving the centre. Crisp edges
   // (bump under ~3 px) get none.
   const widthPx = nF ? (fwhm / nF) * step : 0;
-  const sigma = widthPx > 3 ? Math.min(3, Math.round((widthPx / 3) * 10) / 10) : 0;
+  // The span widens the bump itself, so the width stops describing the edge.
+  const sigma = widthPx > 3 && !(Number(edge.span) > EDGE_SPAN_MIN) ? Math.min(3, Math.round((widthPx / 3) * 10) / 10) : 0;
 
   // LENGTH: if a competitor as strong as the edge sits inside the window, no
   // floor separates them; shrink the half-span to keep it out, never below

@@ -7,6 +7,7 @@
 import { caliperConfigProblem, CALIPER_MIN_COUNT_ARC } from '../_caliperFields';
 import { ARC_POLARITY, EDGE_MIN_STRENGTH } from '../_caliperSeed';
 import { EdgeProfileView } from './EdgeProfileView.jsx';
+import { EdgeProfileFields } from './EdgeProfileFields.jsx';
 import { B } from './bounds';
 import React, { useEffect } from 'react';
 import { arcSweep } from 'UTIL/MathTools';
@@ -151,6 +152,7 @@ export function ArcPropertySheet({ shape, onUpdate, dict, dictTheme = 'arc', loc
         <NumberField {...B.min_strength} label={t('min_strength')} value={shape.edge?.min_strength}
           onCommit={(min_strength) => updateSub('edge', { min_strength })}
           tweak={defaultTweak} />
+        <EdgeProfileFields edge={shape.edge} t={t} onChange={(patch) => updateSub('edge', patch)} />
         {onProbeEdges && <EdgeProfileView
           profile={edgeProfile} busy={probeBusy} note={probeNote}
           shape={shape} mmpp={mmpp} onApply={(patch) => onUpdate({ ...shape, ...patch })}
