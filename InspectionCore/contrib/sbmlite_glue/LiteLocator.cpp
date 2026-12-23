@@ -662,6 +662,9 @@ bool LiteLocator::teachAt(const cv::Mat &gray, const cv::Mat &mask, cv::Point2f 
     std::unique_ptr<Impl> n(new Impl);
     n->opt = opt;
     sbmlite::Params hand = sbmlite::Params::environment();   // LITE_* stays a bench override
+    // The engine's own default is 64. On 1220 real frames, clean and under cellophane, Perlin and grain, 64 and 96 found
+    // no more than 48 and cost a quarter more: the coarse picture is 1/16, where a part's outline has few cells left.
+    if (!envcache::get("LITE_FEATURES")) hand.features = 48;
     if (coarse) { if (!envcache::get("LITE_DOWN")) hand.down = coarse; if (!envcache::get("LITE_SMALL")) hand.small = 0; }
     sbmlite::AutoParams::Teach t;
     sbmlite::Params c;
