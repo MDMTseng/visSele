@@ -4723,8 +4723,10 @@ class APP_DEFCONF_MODE extends React.Component {
           const locked = this.props.defConf_lock_level != 0;
           // fieldset: `disabled` reaches every input and button inside.
           // pointerEvents covers the controls that are plain divs.
+          // clear: the menu buttons float, and a fieldset is laid out BESIDE
+          // floats, not under them -- without it the sheet is zero px wide.
           MenuSet.push(<fieldset key="tarEditUI" disabled={locked}
-            style={{ border: 0, padding: 0, margin: 0, minWidth: 0,
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0, clear: 'both', width: '100%',
                      ...(locked ? { opacity: 0.55, pointerEvents: 'none' } : {}) }}>
             <GenTarEditUI ec_canvas={this.ec_canvas} {...this.props} />
           </fieldset>);
