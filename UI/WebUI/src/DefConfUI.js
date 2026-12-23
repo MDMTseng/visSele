@@ -1,6 +1,10 @@
 'use strict'
 
 
+import { SetupFrame, SetupPanel, readSetupV2, writeSetupV2 } from './component/SetupShell.jsx';
+import { Btn } from './component/setupKit.jsx';
+import { PrimitiveSheet, primitiveSheetFor } from './shapes/_propertySheet/PrimitiveSheet.jsx';
+import { typeName } from './component/edgeInspect';
 import { noteRecentDefFile } from 'UTIL/recentDefFiles';
 import { connect } from 'react-redux'
 import React, { useState, useEffect, useRef, useMemo } from 'react';
@@ -4122,7 +4126,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
 // it's idiomatic, lint-friendly, and easier to extract further (next: shape-slice).
 function GenTarEditUI({ edit_tar_info, shape_list, Info_decorator, ec_canvas,
                        ACT_EDIT_TAR_ELE_TRACE_UPDATE,
-                       ACT_WS_SEND_BPG, CORE_ID, edit_info }) {
+                       ACT_WS_SEND_BPG, CORE_ID, edit_info, v2, defConf_lock_level }) {
   const dispatch = useDispatch();
   // ONE primitive's edge profile, from the image already on screen.
   //
@@ -4272,7 +4276,14 @@ function GenTarEditUI({ edit_tar_info, shape_list, Info_decorator, ec_canvas,
       // JsonEditBlock path until they're migrated.
       const PSheetMod = getShapeModule(edit_tar.type);
       const PSheet = PSheetMod && PSheetMod.PropertySheet;
-      if (PSheet) {
+      if (v2 && primitiveSheetFor(edit_tar)) {
+        UIArr.push(<PrimitiveSheet key={'v2_' + edit_tar.id}
+          shape={edit_tar} shapeList={shape_list} dict={DICT} ecCanvas={ec_canvas}
+          locked={defConf_lock_level != 0}
+          onUpdate={(next) => ec_canvas.SetShape(next, next.id)}
+          onTracePick={(keyTrace) => ACT_EDIT_TAR_ELE_TRACE_UPDATE(keyTrace)}
+        />);
+      } else if (PSheet) {
         // WHAT THE MACHINE JUST MEASURED, for the fields that want to be set
         // from it rather than typed. Read from the report rather than from the
         // shape: the shape carries the DEF's target, and the two must not be
@@ -4364,7 +4375,7 @@ export function pathIsUnder(p, root) {
   return t.startsWith(r);
 }
 
-function DefConfImageSwitcher() {
+function DefConfImageSwitcher({ atTop }) {
   const dispatch = useDispatch();
   const edit_info = useSelector(state => state.UIData.edit_info);
   const CORE_ID = useSelector(state => state.ConnInfo.CORE_ID);
@@ -4425,7 +4436,7 @@ function DefConfImageSwitcher() {
   if (imageList.length <= 1) return null;
   return createPortal(
     <div style={{
-      position: 'fixed', right: 12, bottom: 12, zIndex: 100000,
+      position: 'fixed', right: 12, ...(atTop ? { top: 56 } : { bottom: 12 }), zIndex: 100000,
       background: 'rgba(30,30,30,0.85)', color: '#eee',
       padding: '6px 8px', borderRadius: 6,
       boxShadow: '0 2px 8px rgba(0,0,0,0.4)',
@@ -4500,10 +4511,13 @@ class APP_DEFCONF_MODE extends React.Component {
     this.state = {
       fileSelectedCallBack: undefined,
       fileSavingCallBack: undefined,
-      modal_view: undefined
+      modal_view: undefined,
+      v2: readSetupV2(),
     }
 
   }
+
+  setV2(v2) { writeSetupV2(v2); this.setState({ v2 }); }
 
   shouldComponentUpdate(nextProps, nextState) {
     return true;
@@ -4516,6 +4530,9 @@ class APP_DEFCONF_MODE extends React.Component {
 
     let MenuSet = [];
     let menu_height = "HXA";//auto
+    const v2 = this.state.v2;
+    // New panel only: its own title bar and bottom row for the selected shape.
+    let head = null, foot = null;
     log.debug("[render] CanvasComponent");
     let substate = this.props.c_state.value[UIAct.UI_SM_STATES.DEFCONF_MODE];
 
@@ -4661,7 +4678,7 @@ class APP_DEFCONF_MODE extends React.Component {
         ];
         if (this.props.edit_tar_info != null) {
           log.debug("[JsonEditBlock]", this.props.edit_tar_info);
-          MenuSet.push(<GenTarEditUI key="tarEditUI" ec_canvas={this.ec_canvas} {...this.props} />);
+          MenuSet.push(<GenTarEditUI key="tarEditUI" ec_canvas={this.ec_canvas} v2={v2} {...this.props} />);
 
 
           let tar_info = this.props.edit_tar_info;
@@ -4696,7 +4713,7 @@ class APP_DEFCONF_MODE extends React.Component {
             log.debug("[JsonEditBlock]", this.props.edit_tar_info);
 
 
-            MenuSet.push(<GenTarEditUI key="tarEditUI" ec_canvas={this.ec_canvas} {...this.props} />);
+            MenuSet.push(<GenTarEditUI key="tarEditUI" ec_canvas={this.ec_canvas} v2={v2} {...this.props} />);
 
             let tar_info = this.props.edit_tar_info;
             if (tar_info.ref[0].id !== undefined &&
@@ -4741,7 +4758,7 @@ class APP_DEFCONF_MODE extends React.Component {
           MenuSet.push(<fieldset key="tarEditUI" disabled={locked}
             style={{ border: 0, padding: 0, margin: 0, minWidth: 0, clear: 'both', width: '100%',
                      ...(locked ? { opacity: 0.55, pointerEvents: 'none' } : {}) }}>
-            <GenTarEditUI ec_canvas={this.ec_canvas} {...this.props} />
+            <GenTarEditUI ec_canvas={this.ec_canvas} v2={v2} {...this.props} />
           </fieldset>);
 
           let on_DEL_Tar = (id) => {
@@ -4772,14 +4789,16 @@ class APP_DEFCONF_MODE extends React.Component {
             copy_shape.name = tmpName;
             this.ec_canvas.SetShape(copy_shape, undefined);
           }
+          if (v2) head = { title: this.props.edit_tar_info.name || typeName(this.props.edit_tar_info.type), sub: typeName(this.props.edit_tar_info.type) };
           if (this.props.edit_tar_info.id !== undefined && !locked) {
-            MenuSet.push(<BASE_COM.Button
+            const act = [];   // 複製 / 刪除 / CHECK
+            act.push(<BASE_COM.Button
               key="COPY_BTN"
               addClass="layout blue vbox"
               text="複製" onClick={() => on_COPY_Tar(this.props.edit_tar_info)} />);
 
 
-            MenuSet.push(<BASE_COM.Button
+            act.push(<BASE_COM.Button
               key="DEL_BTN"
               addClass="layout red vbox"
               text="刪除" onClick={() => {
@@ -4818,7 +4837,7 @@ class APP_DEFCONF_MODE extends React.Component {
               }} />);
 
 
-            MenuSet.push(<BASE_COM.IconButton
+            act.push(<BASE_COM.IconButton
             
               iconType={<VerticalAlignTopOutlined />}
               key="CHECK"
@@ -4945,6 +4964,8 @@ class APP_DEFCONF_MODE extends React.Component {
                   }
                 });
               }} />);
+            if (v2) foot = act.map((b) => <Btn key={b.key} danger={b.key === 'DEL_BTN'} data-testid={'setup-' + b.key} onClick={b.props.onClick}>{b.props.text}</Btn>);
+            else MenuSet.push(...act);
           }
 
         }
@@ -5085,11 +5106,9 @@ class APP_DEFCONF_MODE extends React.Component {
           }}>
           {this.state.modal_view === undefined ? null : this.state.modal_view.view_update()}
         </Modal>}
-        <ComponentBoundary name="DefConfCanvas" fallbackHeight="60vh">
+        <SetupFrame v2={v2} picture={<ComponentBoundary name="DefConfCanvas" fallbackHeight="60vh">
           <CanvasComponent_rdx addClass="layout width12" onCanvasInit={(canvas) => { this.ec_canvas = canvas }} />
-        </ComponentBoundary>
-
-        <DefConfImageSwitcher />
+        </ComponentBoundary>}>
 
         {/* THE PANEL PAINTS ITS OWN GROUND.
             .overlay is `background: none` by design -- it is the class every
@@ -5100,10 +5119,23 @@ class APP_DEFCONF_MODE extends React.Component {
             not there. Reported twice from the bench.
             Scoped here rather than in basis.css: the fix belongs to the screen
             whose background is a photograph, not to every overlay. */}
-        <div key={substate} className={"s overlay scroll shadow1 MenuAnim " + menu_height}
+        {v2
+          ? <SetupPanel title={head ? head.title : (this.props.edit_info.DefFileName || '設定')} sub={head && head.sub}
+              onBack={head ? () => this.props.ACT_EDIT_TAR_UPDATE(null) : undefined} footer={foot}>
+              {head ? MenuSet.filter((m) => m && !['<', 'EDIT_Text', 'HLINE'].includes(m.key))
+                : <div key={substate} className="s HXA" style={{ background: '#f2f2f2' }}>{MenuSet}</div>}
+              {substate === UIAct.UI_SM_STATES.DEFCONF_MODE_NEUTRAL &&
+                <div style={{ padding: 10, clear: 'both' }}><Btn style={{ width: '100%' }} data-testid="setup-v1" onClick={() => this.setV2(false)}>回到舊版畫面</Btn></div>}
+            </SetupPanel>
+          : <div key={substate} className={"s overlay scroll shadow1 MenuAnim " + menu_height}
              style={{ background: '#f2f2f2' }}>
           {MenuSet}
-        </div>
+          {substate === UIAct.UI_SM_STATES.DEFCONF_MODE_NEUTRAL &&
+            <div style={{ padding: 6, clear: 'both' }}><Btn style={{ width: '100%' }} data-testid="setup-v2" onClick={() => this.setV2(true)}>試用新版畫面</Btn></div>}
+        </div>}
+        </SetupFrame>
+
+        <DefConfImageSwitcher atTop={v2} />
 
         {AddtionalInfo}
 

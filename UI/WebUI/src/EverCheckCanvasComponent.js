@@ -1,5 +1,7 @@
 //UIControl
 
+import { overlayGeometry, overlayFrame, gripAt, gripHit, thrFrom, drawEdgeOverlay } from './canvas/edgeOverlay';
+import { geomKey } from './shapes/_edgeCurves';
 import { UI_SM_STATES, UI_SM_EVENT, SHAPE_TYPE } from 'REDUX_STORE_SRC/actions/UIAct';
 import { getShapeModule } from 'JSSRCROOT/shapes';
 
@@ -2815,6 +2817,63 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
     });
   }
 
+  // The edge response of the selected primitive, drawn beside it.
+  //   { key: geomKey of the shape it was measured on, model, thr, live,
+  //     onThr(value, done) | undefined when it may not be changed }
+  // live: the settings on screen are not the ones the core last answered for.
+  setEdgeOverlay(ov) {
+    const was = this.edgeOverlay && this.edgeOverlay.live;
+    this.edgeOverlay = ov;
+    if (was && !(ov && ov.live)) this._hitsDirty = true;   // the core's own marks again
+    if (!ov) this.thrDrag = null;
+    this.draw();
+  }
+
+  edgeOverlayPlace() {
+    const ov = this.edgeOverlay, sh = this.EditShape, info = this.edit_DB_info;
+    if (!ov || !sh || !info || !info._obj || geomKey(sh) !== ov.key) return null;
+    const rep = info.inspReport && info.inspReport.reports && info.inspReport.reports[0];
+    const geom = overlayGeometry(sh, { db_obj: this.db_obj, shapeList: info._obj.shapeList, flipped: !!(rep && rep.isFlipped) });
+    if (!geom) return null;
+    const M = this.worldTransform(), dpr = this.pixelRatio || 1;
+    return { geom, M, dpr, frame: overlayFrame(geom, M, this.canvas, dpr) };
+  }
+
+  // The grip is asked first, and a press on it never reaches the shapes.
+  onmousedown(evt) {
+    const ov = this.edgeOverlay, at = ov && ov.onThr && this.edgeOverlayPlace();
+    if (at) {
+      const pos = this.getMousePos(this.canvas, evt), g = gripAt(at.frame, ov.thr, ov.model, at.dpr);
+      if (gripHit(g, pos, at.dpr)) {
+        const p0 = at.frame.at(g.u, 0);
+        this.thrDrag = { du: ((pos.x - p0.x) * at.frame.o.x + (pos.y - p0.y) * at.frame.o.y) / at.frame.w, thr: ov.thr };
+        return;
+      }
+    }
+    super.onmousedown(evt);
+  }
+
+  onmousemove(evt) {
+    if (!this.thrDrag) { super.onmousemove(evt); return; }
+    const ov = this.edgeOverlay, at = ov && this.edgeOverlayPlace();
+    if (!at) return;
+    const v = thrFrom(at.frame, this.getMousePos(this.canvas, evt), ov.model, this.thrDrag.du);
+    if (v === this.thrDrag.thr) return;
+    this.thrDrag.thr = v;
+    ov.onThr(v, false);
+  }
+
+  onmouseup(evt) {
+    const d = this.thrDrag;
+    if (!d) { super.onmouseup(evt); return; }
+    this.thrDrag = null;
+    if (this.edgeOverlay && this.edgeOverlay.onThr) this.edgeOverlay.onThr(d.thr, true);
+  }
+
+  onmouseout(evt) {
+    if (this.thrDrag) this.onmouseup(evt); else super.onmouseout(evt);
+  }
+
   cancelDraw() {
     if (this._drawReq) cancelAnimationFrame(this._drawReq);
     this._drawReq = 0;
@@ -3090,6 +3149,9 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
     ctx.closePath();
     ctx.save();
 
+    const ovAt = this.edgeOverlayPlace();
+    if (ovAt && this.edgeOverlay.live) delete this.rUtil.cal_hits_by_id[this.EditShape.id];
+
     let displayShape = this.AvailableShapeFilter(
       this.StripLocRegions(this.edit_DB_info._obj.shapeList));
 
@@ -3198,6 +3260,14 @@ class DEFCONF_CanvasComponent extends EverCheckCanvasComponent_proto {
       //ctx.lineWidth=3*this.rUtil.getPrimitiveSize();
       ctx.strokeStyle = "rgba(0,255,0,0.3)";
       this.rUtil.drawpoint(ctx, this.CandEditPointInfo.pt, null, 2 * this.rUtil.getPointSize());
+    }
+
+    if (ovAt) {
+      const ov = this.edgeOverlay, hits = this.rUtil.cal_hits_by_id;
+      ctx.save();
+      this.setMatrix(ctx, this.identityMat);
+      drawEdgeOverlay(ctx, { ...ovAt, model: ov.model, thr: ov.thr, grip: !!ov.onThr, dots: ov.live || !(hits && hits[this.EditShape.id]) });
+      ctx.restore();
     }
 
 

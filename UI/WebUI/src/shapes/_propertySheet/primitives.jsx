@@ -146,26 +146,46 @@ export function Section({ label, onClick, children }) {
 //
 // Clamping shows itself: the box snaps to the bound as soon as it commits, so a
 // refused number is visible rather than quietly rewritten deeper down.
-export function NumberField({ label, value, onCommit, step = 0.0001,
-                              min, max, int, quickActions, tweak }) {
+export function useNumberDraft({ value, onCommit, min, max, int }) {
   const [local, setLocal] = useState(() => toFixed4(value));
   const editing = useRef(false);
   useEffect(() => { if (!editing.current) setLocal(toFixed4(value)); }, [value]);
 
+  const clamp = (n) => {
+    let v = int ? Math.round(n) : parseFloat(n.toFixed(4));
+    if (typeof min === 'number' && v < min) v = min;
+    if (typeof max === 'number' && v > max) v = max;
+    return int ? v : parseFloat(v.toFixed(4));
+  };
   const commit = () => {
     editing.current = false;
     const n = parseFloat(local);
     if (Number.isFinite(n)) {
-      let v = int ? Math.round(n) : parseFloat(n.toFixed(4));
-      if (typeof min === 'number' && v < min) v = min;
-      if (typeof max === 'number' && v > max) v = max;
-      const rounded = int ? v : parseFloat(v.toFixed(4));
+      const rounded = clamp(n);
       onCommit(rounded);
       setLocal('' + rounded);
     } else {
       setLocal(toFixed4(value));
     }
   };
+  return { clamp, inputProps: {
+    type: 'number', step: 'any', min, max, value: local,
+    onChange: (e) => { editing.current = true; setLocal(e.target.value); },
+    onBlur: commit,
+    onKeyDown: (e) => {
+      if (e.key === 'Enter') e.currentTarget.blur();
+      else if (e.key === 'Escape') {
+        editing.current = false;
+        setLocal(toFixed4(value));
+        e.currentTarget.blur();
+      }
+    },
+  } };
+}
+
+export function NumberField({ label, value, onCommit, step = 0.0001,
+                              min, max, int, quickActions, tweak }) {
+  const { inputProps } = useNumberDraft({ value, onCommit, min, max, int });
 
   // Resolve actions: explicit JSX wins; else `tweak` builds the default
   // NumberTweakActions; else no popover.
@@ -180,19 +200,7 @@ export function NumberField({ label, value, onCommit, step = 0.0001,
         : undefined);
 
   return <Row label={label} actions={actions}>
-    <input
-      type="number" step={step} min={min} max={max} style={INPUT_STYLE} value={local}
-      onChange={(e) => { editing.current = true; setLocal(e.target.value); }}
-      onBlur={commit}
-      onKeyDown={(e) => {
-        if (e.key === 'Enter') e.currentTarget.blur();
-        else if (e.key === 'Escape') {
-          editing.current = false;
-          setLocal(toFixed4(value));
-          e.currentTarget.blur();
-        }
-      }}
-    />
+    <input {...inputProps} step={step} style={INPUT_STYLE} />
   </Row>;
 }
 

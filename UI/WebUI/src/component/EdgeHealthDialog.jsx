@@ -11,33 +11,12 @@ import { useDispatch, useSelector, useStore } from 'react-redux';
 import Modal from 'antd/lib/modal';
 import Button from 'antd/lib/button';
 import Checkbox from 'antd/lib/checkbox';
-import * as UIAct from 'REDUX_STORE_SRC/actions/UIAct';
 import * as DefConfAct from 'REDUX_STORE_SRC/actions/DefConfAct';
-import BPG_Protocol from 'UTIL/BPG_Protocol.js';
-import { defFileGeneration, stampRefImagePath } from 'UTIL/MISC_Util';
 import { naReasonText } from 'UTIL/naReason';
-import { inspectSummary } from '../sbmInspectResult';
-import { edgeHealth, edgeTune, rootCauses } from '../shapes/_edgeTune';
+import { edgeTune, rootCauses } from '../shapes/_edgeTune';
+import { countText, isNG, nameOf, primitiveHealth, readReport, useEdgeInspect, whyWorse } from './edgeInspect';
 
-const ST = BPG_Protocol.INSPECTION_STATUS;
 const LIGHT = { ok: ['#2e7d32', '良好'], warn: ['#ef6c00', '勉強'], bad: ['#c62828', '有問題'] };
-const TYPE = { line: '線', arc: '弧', search_point: '點', aux_point: '輔助點', aux_line: '輔助線', measure: '量測' };
-const nameOf = (s) => s.name || `${TYPE[s.type] || s.type} ${s.id}`;
-const isNA = (r) => r.status === ST.NA || r.status === ST.UNSET;
-
-// What one report says, by feature id.
-function read(rp) {
-  const obj = rp?.reports?.[0]?.reports?.[0];
-  if (!obj) return { found: false, why: inspectSummary(rp).why };
-  const prims = {}, judges = {};
-  for (const k of ['detectedLines', 'detectedCircles', 'searchPoints', 'auxPoints'])
-    for (const r of obj[k] || []) prims[r.id] = r;
-  // NAasNG turns an NA into an NG; the value is still missing.
-  for (const j of obj.judgeReports || []) judges[j.id] = { ...j, na: isNA(j) || !Number.isFinite(j.value) };
-  const na = [...Object.values(prims).filter(isNA), ...Object.values(judges).filter((j) => j.na)].map((r) => r.id);
-  const ok = Object.values(judges).filter((j) => j.status === ST.SUCCESS).length;
-  return { found: true, prims, judges, na, ok, nJudge: Object.keys(judges).length };
-}
 
 const KNOBS = [['polarity', '明暗'], ['min_strength', '強度門檻'], ['sigma', '平滑'], ['span', '跳格'], ['centroid', '質心']];
 const POL = { rising: '黑→白', falling: '白→黑', any: '不限' };
@@ -59,65 +38,27 @@ export function EdgeHealthDialog({ onClose }) {
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
 
-  // One inspection of the picture on screen. `edges` (id -> edge block) is laid
-  // over the generated def, so a trial never touches the editor's own shapes.
-  const inspect = useCallback((edges, show) => new Promise((resolve, reject) => {
-    const st = store.getState(), id = st.ConnInfo.CORE_ID, info = st.UIData.edit_info;
-    if (!id) { reject(new Error('核心沒有連線')); return; }
-    let def;
-    try { def = defFileGeneration(info); stampRefImagePath(def, info); }
-    catch (e) { reject(new Error('設定檔產生失敗：' + ((e && e.message) || e))); return; }
-    if (edges) {
-      const fs = def.featureSet[0];
-      fs.features = fs.features.map((f) => (edges[f.id] ? { ...f, edge: edges[f.id] } : f));
-    }
-    const emit = (on) => dispatch(UIAct.EV_WS_SEND_BPG(id, 'ST', 0, { DEBUG_EMIT: { edge_profile: on } }));
-    const timer = setTimeout(() => done(reject, new Error('核心 20 秒沒有回應')), 20000);
-    let over = false;
-    function done(f, v) { if (over) return; over = true; clearTimeout(timer); emit(false); f(v); }
-    emit(true);
-    dispatch(UIAct.EV_WS_SEND_BPG(id, 'II', 0, {
-      definfo: def, imgsrc: '__CACHE_IMG__',
-      img_property: { calibInfo: { type: 'disable', mmpp: def.featureSet[0].mmpp } },
-    }, undefined, {
-      resolve: (pkts) => {
-        const RP = (pkts || []).find((p) => p.type === 'RP');
-        if (!RP) { done(reject, new Error('核心沒有回報檢測結果')); return; }
-        if (show) for (const p of [RP, pkts.find((q) => q.type === 'IM')]) {
-          const a = p && BPG_Protocol.map_BPG_Packet2Act(p);
-          if (a) { a.IGNORE_DEFCONF_LOCK = true; dispatch(a); }
-        }
-        done(resolve, RP.data);
-      },
-      reject: (e) => done(reject, e instanceof Error ? e : new Error(String(e))),
-    }));
-  }), [store, dispatch]);
-
+  const inspect = useEdgeInspect();
   const shapes = useCallback(() => (store.getState().UIData.edit_info._obj.shapeList || []).filter(Boolean), [store]);
 
   const run = useCallback(async () => {
     setBusy('檢查中…'); setErr(null); setTunes(null); setSkip({});
     try {
-      const rep = read(await inspect(null, true));
+      const rep = readReport(await inspect(null, 'image'));
       if (!alive.current) return;
       const list = shapes(), byId = new Map(list.map((s) => [s.id, s]));
       const rows = !rep.found ? [] : list
         .filter((s) => s.locating === 'caliper' && ['line', 'arc', 'search_point'].includes(s.type))
         .map((s) => {
-          const r = rep.prims[s.id], prof = r?.extra?.edge_profile;
-          let h = prof ? edgeHealth(s, prof) : null;
-          if (r && isNA(r)) {
-            const why = naReasonText(r.na_reason);
-            h = { ...(h || {}), level: 'bad', reasons: (h && h.level === 'bad' && h.reasons.length) ? h.reasons : [why || '量不到，核心沒有給原因'] };
-          }
-          return { s, prof, h: h || { level: 'warn', reasons: ['核心沒有回報這一項'] } };
+          const r = rep.prims[s.id];
+          return { s, prof: r?.extra?.edge_profile, h: primitiveHealth(s, r) };
         })
         .sort((a, b) => 'bad warn ok'.indexOf(a.h.level) - 'bad warn ok'.indexOf(b.h.level));
       const roots = rep.found ? rootCauses(list, rep.na).map(({ id, victims }) => ({
         shape: byId.get(id), victims: victims.map((v) => byId.get(v)).filter((v) => v.type === 'measure'),
         why: naReasonText(rep.prims[id]?.na_reason),
       })) : [];
-      const ng = rep.found ? Object.values(rep.judges).filter((j) => !j.na && j.status === ST.FAILURE && byId.has(j.id)).map((j) => ({ s: byId.get(j.id), value: j.value })) : [];
+      const ng = rep.found ? Object.values(rep.judges).filter((j) => isNG(j) && byId.has(j.id)).map((j) => ({ s: byId.get(j.id), value: j.value })) : [];
       setRes({ rep, rows, roots, ng });
     } catch (e) { if (alive.current) { setErr(e.message); setRes(null); } }
     if (alive.current) setBusy('');
@@ -143,22 +84,12 @@ export function EdgeHealthDialog({ onClose }) {
     setBusy('用核心實測新參數…');
     try {
       const edges = Object.fromEntries(chosen.map((id) => [id, tunes[id].edge]));
-      const after = read(await inspect(edges, false));
+      const after = readReport(await inspect(edges, false));
       if (!alive.current) return;
-      const before = res.rep;
-      const count = (r) => (r.found ? `量得到 ${r.nJudge - Object.values(r.judges).filter((j) => j.na).length}/${r.nJudge} 項、合格 ${r.ok} 項` : '找不到零件');
-      // Not worse as a whole, and no single measure that passed may stop passing:
-      // a better total can hide one that moved to another edge.
-      const byId = new Map(shapes().map((x) => [x.id, x]));
-      const broke = !after.found ? [] : Object.values(before.judges)
-        .filter((j) => j.status === ST.SUCCESS && after.judges[j.id]?.status !== ST.SUCCESS && byId.has(j.id)).map((j) => nameOf(byId.get(j.id)));
-      if (!after.found || broke.length || after.na.length > before.na.length) {
-        setNote({ bad: true, text: `沒有套用：核心實測後比原本差（原本${count(before)}；新參數${count(after)}）。`
-          + (broke.length ? `原本合格、改了會變不合格或量不到：${broke.join('、')}。` : '') + '可以取消幾項再試。' });
-        setBusy(''); return;
-      }
+      const before = res.rep, worse = whyWorse(before, after, shapes());
+      if (worse) { setNote({ bad: true, text: `沒有套用：${worse}可以取消幾項再試。` }); setBusy(''); return; }
       dispatch(DefConfAct.Shape_List_Update(shapes().map((s) => (edges[s.id] ? { ...s, edge: edges[s.id] } : s))));
-      setNote({ text: `已套用 ${chosen.length} 項（原本${count(before)}；現在${count(after)}）。還沒存檔。` });
+      setNote({ text: `已套用 ${chosen.length} 項（原本${countText(before)}；現在${countText(after)}）。還沒存檔。` });
       // The store applies dispatches on a 100 ms throttle; ask again after it.
       setTimeout(() => { if (alive.current) run(); }, 300);
     } catch (e) { if (alive.current) { setErr(e.message); setBusy(''); } }

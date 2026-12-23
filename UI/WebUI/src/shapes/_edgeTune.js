@@ -35,7 +35,7 @@ function smooth(raw, sg) {
 }
 
 // Signed gradient, and which samples a difference could be taken at.
-function gradientOf(raw, step, edge) {
+export function gradientOf(raw, step, edge) {
   const n = raw.length, g = new Float64Array(n), use = new Uint8Array(n);
   const p = Number(edge.sigma) > 0 ? smooth(raw, edge.sigma / step) : raw.map((v) => Math.max(0, v));
   const span = Number(edge.span) || 0;
