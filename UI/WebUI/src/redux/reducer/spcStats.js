@@ -188,7 +188,11 @@ const log = mkLog("editor.reducer");
   function effectiveMeasure(measure, curMarginInfo) {
     if (!curMarginInfo) return measure;
     const override = curMarginInfo.find((s) => s.id === measure.id);
-    return override || measure;
+    // MERGED over the measure, as resultGrading does. A row carries only the
+    // fields it overrides, and using it alone left USL/LSL undefined: CPK came
+    // out NaN and no part ever counted as out of limits, so the consecutive-NG
+    // stop could not fire while a 製程 was selected.
+    return override ? { ...measure, ...override } : measure;
   }
   function limitKey(m) {
     return `${m.USL}|${m.LSL}|${m.value}|${m.UCL}|${m.LCL}`;
@@ -250,6 +254,9 @@ const log = mkLog("editor.reducer");
       stat.mean = stat.sum / stat.count;
       stat.sqSum += nv_val * nv_val;
       stat.variance = stat.sqSum / stat.count - stat.mean * stat.mean;//E[X^2]-E[X]^2
+      // Equal values leave a rounding residue here, of either sign: negative
+      // made sigma NaN, positive made CPK astronomically large. Both mean zero.
+      if (stat.variance < 1e-12 * stat.mean * stat.mean) stat.variance = 0;
       stat.sigma = Math.sqrt(stat.variance);
       
 
@@ -260,11 +267,20 @@ const log = mkLog("editor.reducer");
       // }
 
 
-      stat.CPU = (measure.USL - stat.mean) / (3 * stat.sigma);
-      stat.CPL = (stat.mean - measure.LSL) / (3 * stat.sigma);
-      stat.CP = Math.min(stat.CPU, stat.CPL);
-      stat.CK = (stat.mean - measure.value) / ((measure.USL - measure.LSL) / 2);
-      stat.CPK = stat.CP * (1 - Math.abs(stat.CK));
+      // CP is spread against the tolerance, CK is offset from its CENTRE, and
+      // CPK is the nearer side. CPK used to be min(CPU,CPL)*(1-|CK|), which
+      // takes the offset off twice -- and with the mean outside the limits it
+      // multiplied two negatives, so the worst measurement showed the best CPK.
+      //
+      // NaN (shown as a dash) when there is no answer: no spread yet, or limits
+      // that do not form a range.
+      const tol = measure.USL - measure.LSL;
+      const capable = tol > 0 && stat.sigma > 0;
+      stat.CPU = capable ? (measure.USL - stat.mean) / (3 * stat.sigma) : NaN;
+      stat.CPL = capable ? (stat.mean - measure.LSL) / (3 * stat.sigma) : NaN;
+      stat.CP = capable ? tol / (6 * stat.sigma) : NaN;
+      stat.CK = tol > 0 ? (stat.mean - (measure.USL + measure.LSL) / 2) / (tol / 2) : NaN;
+      stat.CPK = Math.min(stat.CPU, stat.CPL);
 
       if(!(stat.MIN<=nv_val))//consider MIN=NaN as init state
       {

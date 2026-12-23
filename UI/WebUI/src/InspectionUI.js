@@ -2638,6 +2638,8 @@ class DataStatsTable extends React.Component {
     let measureList = statstate.statisticValue.measureList;
 
     // console.log(measureList);
+    // No capability yet (one sample, no spread, or limits that are not a range).
+    const orDash = (v) => Number.isFinite(v) ? round(v, 0.001) : '—';
     let measureReports = measureList.filter(m=>rankShown(m, this.props.measureDisplayRank)).map((measure) =>
       ({
         id: measure.id,
@@ -2666,11 +2668,11 @@ class DataStatsTable extends React.Component {
         NA: measure.statistic.count_stat.NA,
         WARN: ["UCNG", "LCNG"].reduce((sum, tag) => sum + (measure.statistic.count_stat[tag] || 0), 0),
 
-        CK: round(measure.statistic.CK, 0.001),
+        CK: orDash(measure.statistic.CK),
         // CPU:round(measure.statistic.CPU,0.001),
         // CPL:round(measure.statistic.CPL,0.001),
-        CP: round(measure.statistic.CP, 0.001),
-        CPK: round(measure.statistic.CPK, 0.001),
+        CP: orDash(measure.statistic.CP),
+        CPK: orDash(measure.statistic.CPK),
         MIN: round(measure.statistic.MIN, 0.001),
         MAX: round(measure.statistic.MAX, 0.001),
       })
@@ -2689,8 +2691,12 @@ class DataStatsTable extends React.Component {
       //"CPU","CPL",
       ]
       .map((type) => ({ title: type, dataIndex: type, key: type }))
-      .map((col) => (typeof measureReports[0][col.title] == 'number') ?//Find the first dataset and if it's number then add a sorter
-        Object.assign(col, { sorter: (a, b) => a[col.title] - b[col.title] }) : col)
+      .map((col) => measureReports.some((r) => typeof r[col.title] == 'number') ?//Any numeric cell makes the column sortable; dashes sort lowest
+        Object.assign(col, { sorter: (a, b) => {
+          const n = (v) => typeof v == 'number' && !Number.isNaN(v) ? v : -Infinity;
+          const x = n(a[col.title]), y = n(b[col.title]);
+          return x === y ? 0 : x - y;
+        } }) : col)
     /*columns[0].fixed="left";
     columns[0].width=100;
 

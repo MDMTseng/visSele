@@ -148,6 +148,17 @@ function InspectionEditorLogic_CalHitsOf(r) {
   return (r.extra && r.extra.cal_hits) || r.cal_hits;
 }
 
+// The hash a def file should carry for its content. Keys starting with "__" are
+// not part of it.
+export function defContentSha1(root_defFile) {
+  const featureSet = dclone(root_defFile.featureSet);
+  featureSet.forEach((feature) => {
+    Object.keys(feature).filter((key) => key.startsWith("__"))
+      .forEach((key) => delete feature[key]);
+  });
+  return JSum.digest(featureSet, 'sha1', 'hex');
+}
+
 export class InspectionEditorLogic {
   constructor() {
     this.reset();
@@ -224,15 +235,7 @@ export class InspectionEditorLogic {
     log.debug("[def-load]", { root_defFile, edit_info });
     if (root_defFile.type === "binary_processing_group") {
       let doExit = false;
-      let clone_featureSet = dclone(root_defFile.featureSet);
-      clone_featureSet.forEach((feature) => {//we ignore the key that starts with "__", two "_"
-        Object.keys(feature).
-          filter(key => key.startsWith("__")).
-          forEach((keyW__) => delete feature[keyW__]);
-      })
-  
-  
-      let sha1_info_in_json = JSum.digest(clone_featureSet, 'sha1', 'hex');
+      let sha1_info_in_json = defContentSha1(root_defFile);
       // Clear any prior integrity error; set it below only on an actual mismatch.
       edit_info.defIntegrityError = null;
       if (root_defFile.featureSet_sha1 !== undefined)//If there is a saved sha1, check integrity
@@ -2167,6 +2170,9 @@ export function Edit_info_Empty() {
     // <def>.png is then no longer what is on screen, and must not be stamped
     // as the shape template.
     __img_fresh_capture: false,
+    // The unedited def, for "is anything unsaved" -- see UTIL/defEditState.
+    __clean_sha1: undefined,
+    __clean_margin: undefined,
     // Scratch sidecar written by a retake so SBM has a template before the def
     // has a name. Cleared on save, when the real <def>.png exists.
     __tmp_ref_image_path: undefined,

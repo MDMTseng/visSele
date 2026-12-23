@@ -8,7 +8,8 @@ import { createPortal } from 'react-dom';
 import * as BASE_COM from './component/baseComponent.jsx';
 import ComponentBoundary from './component/ComponentBoundary';
 import { TagOptions_rdx, tagGroupsPreset, CustomDisplaySelectUI } from './component/rdxComponent.jsx';
-import { Shape_Attr_Fill, InspectionEditorLogic } from 'UTIL/InspectionEditorLogic';
+import { Shape_Attr_Fill, InspectionEditorLogic, defContentSha1 } from 'UTIL/InspectionEditorLogic';
+import { defIsDirty, cleanMark } from 'UTIL/defEditState';
 import { fieldFor, getShapeModule } from 'JSSRCROOT/shapes';
 import { applyFieldChange } from 'JSSRCROOT/shapes/_schemaHelpers';
 import { loadDefWithImageFallback } from 'UTIL/DefLoadWithImageFallback';
@@ -612,7 +613,11 @@ function DisplayMarginSet({MarginInfo,DICT})
 
 }
 
-function InspMarginEditor({measureInfo, control_margin_info ,DICT,onExtraCtrlUpdate, onExitDump}) {
+// Works on its own copy and writes NOTHING back by itself: the parent takes the
+// result through getMarginInfo when the operator presses OK. It used to hand the
+// copy over on unmount, and since every way of closing the dialog unmounts it,
+// Cancel and X saved exactly like OK.
+function InspMarginEditor({measureInfo, control_margin_info ,DICT,onExtraCtrlUpdate}) {
   let _ = useRef({});
   const [inputText, setInputText] = useState("");
 
@@ -667,7 +672,7 @@ function InspMarginEditor({measureInfo, control_margin_info ,DICT,onExtraCtrlUpd
     // the def in place: the dirty check compared an unchanged reference and
     // said "no changes" while the live grading path was already reading the
     // edited numbers. The editor now works on its own copy; the parent pulls
-    // it explicitly via getMarginInfo / onExitDump.
+    // it explicitly via getMarginInfo.
     if(control_margin_info!==undefined)
       set_control_margin_info(dclone(control_margin_info));
 
@@ -675,10 +680,6 @@ function InspMarginEditor({measureInfo, control_margin_info ,DICT,onExtraCtrlUpd
       onExtraCtrlUpdate({
         getMarginInfo:cleanUpDumpInfo
       });
-    return () => {
-      if(typeof onExitDump === "function")
-        onExitDump(cleanUpDumpInfo())
-    };
   }, [])
 
 
@@ -1003,11 +1004,20 @@ function InspMarginEditor({measureInfo, control_margin_info ,DICT,onExtraCtrlUpd
         <Tag color={displayInfoSet[text]===undefined?undefined:"#108ee9"}
           key={text}
           closable
-          onClose={() => {
-            let cmI={..._control_margin_info};
-            delete cmI[text];
-            set_control_margin_info(cmI);
-
+          onClose={(ev) => {
+            // preventDefault: antd hides the tag by itself otherwise, and it
+            // would stay hidden after the operator answered 取消.
+            ev.preventDefault();
+            Modal.confirm({
+              title: '刪除「' + text + '」的整組公差?',
+              content: '這個製程的所有界限會一起刪除。按下方 OK 套用這張表之後才會生效。',
+              okText: '刪除', okType: 'danger', cancelText: '取消',
+              onOk: () => set_control_margin_info((prev) => {
+                const next = { ...prev };
+                delete next[text];
+                return next;
+              }),
+            });
           }}
           onClick={() =>{
             let _={...displayInfoSet};
@@ -2002,9 +2012,42 @@ function SettingUI({})
 let defLoadGen = 0;
 export function invalidateDefLoads() { return ++defLoadGen; }
 
-function loadDefFile(defModelPath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,CORE_ID,dispatch)
+// The core's answer to a save. Anything that is not a readable "yes" is a no:
+// a reply that did not parse arrives as plain text, and used to pass for success.
+function saveAck(darr)
+{
+  const datas = (darr || []).map((p) => p && p.data).filter(Boolean);
+  const ack = datas.find((d) => d.cmd === 'SV');
+  if (ack) return { ACK: ack.ACK === true, errMsg: ack.errMsg };
+  return { ACK: false, errMsg: datas.filter((d) => typeof d === 'string').join(' ') };
+}
+
+// Why a loaded file cannot be used, or undefined when it can.
+function defRefusal(pkts)
+{
+  const df = (pkts || []).find((p) => p && p.type === "DF");
+  const def = df && df.data;
+  if (!def || def.type !== "binary_processing_group" || !Array.isArray(def.featureSet))
+    return '讀不到這個檔案,或內容不是設定檔。';
+  if (def.featureSet_sha1 !== undefined && def.featureSet_sha1 !== defContentSha1(def))
+    return '檔案內容和它的驗證碼不符,可能已損壞或被改過。';
+  return undefined;
+}
+
+// Resolves true once the def is in the editor.
+//
+// keepOnFail: a file that cannot be used leaves the def on screen alone, and says
+// why. Without it the reducer empties the editor before it finds out, and the
+// next save would write that emptiness over whatever path is current.
+function loadDefFile(defModelPath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,CORE_ID,dispatch,{keepOnFail=false}={})
 {
   const myGen = ++defLoadGen;
+  const refuse = (why) => {
+    log.warn('[loadDef] refused, keeping the current def', { defModelPath, why });
+    Modal.error({ title: '載入失敗', content: <>
+      {why}<br/>{defModelPath + '.' + DEF_EXTENSION}<br/>目前的設定沒有變動。</> });
+    return false;
+  };
   function actionGen_W_IGNORE_LOCK(pkts)
   {
     return{
@@ -2022,8 +2065,8 @@ function loadDefFile(defModelPath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,
     }
   }
 
-  ACT_DefConf_Lock_Level_Update(1);
-  loadDefWithImageFallback({
+  if (!keepOnFail) ACT_DefConf_Lock_Level_Update(1);
+  return loadDefWithImageFallback({
     defModelPath,
     defExtension: DEF_EXTENSION,
     downSampLevel: IMG_LOAD_DOWNSAMP_LEVEL,
@@ -2036,9 +2079,18 @@ function loadDefFile(defModelPath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,
       if (myGen !== defLoadGen) {
         log.warn('[loadDef] reply dropped -- the def changed while it was in flight',
                  { defModelPath, myGen, now: defLoadGen });
-        return;
+        return false;
       }
-      dispatch(actionGen_W_IGNORE_LOCK(pkts))
+      if (keepOnFail) {
+        const why = defRefusal(pkts);
+        if (why) return refuse(why);
+        ACT_DefConf_Lock_Level_Update(1);
+      }
+      const bundle = actionGen_W_IGNORE_LOCK(pkts);
+      // Last in the SAME bundle: what the def looks like before anyone edits it.
+      if ((pkts || []).some((p) => p && p.type === "DF")) bundle.data.push(DefConfAct.Def_Mark_Clean());
+      dispatch(bundle);
+      return true;
 
       // new Promise((resolve, reject) => {
       //   ACT_WS_SEND_BPG(CORE_ID, "LD", 0,
@@ -2058,7 +2110,9 @@ function loadDefFile(defModelPath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,
       //   })
     })
     .catch((err) => {
-      log.info(err);
+      log.warn('[loadDef] failed', { defModelPath, err: String((err && err.message) || err) });
+      if (keepOnFail && myGen === defLoadGen) return refuse('核心沒有回覆。');
+      return false;
     })
 
 
@@ -2339,6 +2393,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
   
   const [fileSavingCallBack,setFileSavingCallBack]=useState(undefined);
   const [waitForSnapFlag,setWaitForSnapFlag]=useState(false);
+  const savingRef = useRef(false);   // a def write is waiting for the core's answer
   const dispatch = useDispatch();
   const ACT_EXIT=(arg) =>dispatch(UIAct.EV_UI_ACT(UIAct.UI_SM_EVENT.EXIT)) ;
 
@@ -2371,19 +2426,18 @@ function DEFCONF_MODE_NEUTRAL_UI({})
   // thresholds and regions that were never the problem.
   //
   // Same treatment as ACT_Report_Save above, for the same reason.
-  const ACT_Cache_Img_Save= (id, fileName, srcType) =>
+  const ACT_Cache_Img_Save= (id, fileName, srcType, onSaved) =>
     dispatch(UIAct.EV_WS_SEND_BPG(id, "SV", 0,
       { filename: fileName, type: srcType || "__CACHE_IMG__" },
       undefined,
       { resolve: (darr) => {
-          const ack = (darr || []).map((p) => p && p.data)
-            .find((d) => d && d.cmd === 'SV');
-          if (ack && ack.ACK === false) {
+          const ack = saveAck(darr);
+          if (!ack.ACK) {
             log.error('[action] template-save REFUSED', fileName, ack.errMsg);
             Modal.error({ title: '暫存樣板影像寫入失敗',
               content: (ack.errMsg || '核心沒有給原因') + '　（' + fileName + '.png）'
                      + ' — 接下來的「生成特徵點」會因為讀不到樣板而失敗。' });
-          }
+          } else if (onSaved) onSaved();
         },
         reject: (e) => log.error('[action] template-save no reply', fileName, e) }
     ))
@@ -2402,22 +2456,40 @@ function DEFCONF_MODE_NEUTRAL_UI({})
   // -- a full disk, an unwritable path, and now "this machine may not write into
   // the shared def folder" -- landed nowhere and the operator watched the dialog
   // close as if it had worked. The core carries the reason in errMsg; show it.
-  const ACT_Report_Save=(id, fileName, content) => {
+  //
+  // onSaved runs only when the core confirms the write. Everything that says
+  // "this is saved now" belongs in it, never beside the call. onSettled runs once
+  // the wait is over, whatever the answer.
+  const ACT_Report_Save=(id, fileName, content, onSaved, onSettled) => {
+    let settled = false;
+    const settle = () => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); onSettled && onSettled();
+    };
+    const noReply = () => Modal.error({ title: '存檔沒有回應',
+      content: '核心沒有回覆存檔結果,檔案可能沒有寫入。編輯內容還在,請再存一次。' });
+    const timer = setTimeout(() => {
+      log.error('[action] report-save timed out', fileName);
+      settle(); noReply();
+    }, 10000);
     let act = UIAct.EV_WS_SEND_BPG(id, "SV", 0,
       { filename: fileName },
       content,
       { resolve: (darr) => {
-          const ack = (darr || []).map((p) => p && p.data)
-            .find((d) => d && d.cmd === 'SV');
-          if (ack && ack.ACK === false) {
+          const ack = saveAck(darr);
+          const late = settled;
+          settle();
+          if (!ack.ACK) {
             log.error('[action] report-save REFUSED', fileName, ack.errMsg);
-            Modal.error({ title: '存檔被拒絕',
-              content: (ack.errMsg || '核心沒有給原因') + '　（' + fileName + '）' });
+            if (!late) Modal.error({ title: '存檔被拒絕', content: <>
+              {ack.errMsg || '核心沒有給原因'}<br/>{fileName}<br/>編輯內容還在,請換個位置或再存一次。</> });
+            return;
           }
+          if (onSaved) onSaved();
         }, reject: (e) => {
           log.error('[action] report-save no reply', fileName, e);
-          Modal.error({ title: '存檔沒有回應',
-            content: '核心沒有回覆存檔結果,檔案可能沒有寫入。' });
+          if (settled) return;
+          settle(); noReply();
         } }
     )
     dispatch(act);
@@ -2544,6 +2616,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
   // a NEW save). Extracted from the SAVE button so the SBM studio can save in-modal too.
   const triggerSave = () => {
     if (defConf_lock_level > 2) return;
+    if (savingRef.current) { log.warn('[save] ignored: the previous save has no answer yet'); return; }
     setFileSavingCallBack((prevs, props) => (folderInfo, fileName, existed) => {
       log.debug("[file-exists]", { folderInfo, fileName, existed });
       // Anchored at the END and case-insensitive. A plain replace takes the
@@ -2618,27 +2691,52 @@ function DEFCONF_MODE_NEUTRAL_UI({})
           });
       };
 
+      // Nothing on screen may change while the core is being waited for: an edit or
+      // a load in that gap would be marked with the result of an older def. The
+      // dialog appears only if the core is slow, so an ordinary save does not flash.
+      const beginWait = () => {
+        savingRef.current = true;
+        let busy;
+        const busyTimer = setTimeout(() => {
+          busy = Modal.info({ title: '存檔中…', keyboard: false, maskClosable: false,
+                              okButtonProps: { style: { display: 'none' } } });
+        }, 400);
+        return () => { savingRef.current = false; clearTimeout(busyTimer); busy && busy.destroy(); };
+      };
       const commitSave = () => {
-        ACT_DefFileHash_Update(report.featureSet_sha1);
+        const done = beginWait();
+        const gen = defLoadGen;
+        // What is on screen, not the report: the save may have seeded
+        // def_image_reg into the file only.
+        const saved = cleanMark(edit_info);
         log.info("[action] report-save");
-        ACT_Report_Save(CORE_ID, fileNamePath + '.' + DEF_EXTENSION, enc.encode(JSON.stringify(report, null, 2)));
-        // The sidecar is also rewritten when the picture has been RE-TAKEN onto
-        // an existing name. Skipping it there kept a <def>.png of the previous
-        // part while the def described the new one -- and that file is what the
-        // shape locator trains from, so the recipe would have gone on matching
-        // the old part under the new name.
-        const _retaken = !!edit_info.__img_fresh_capture;
-        if (!existed || _retaken) {
-          log.info("[action] cache-img-save", { existed, retaken: _retaken });
-          ACT_Cache_Img_Save(CORE_ID, fileNamePath);
-        }
-        else { log.info("[action] cache-img-save skipped (def exists; keeping original image)"); }
-        // The real sidecar now exists under the def's own name, so the scratch
-        // one is no longer the thing to point at.
-        dispatch(DefConfAct.EditInfo_Patch({
-          __tmp_ref_image_path: undefined, __img_fresh_capture: false }));
-        ACT_Def_Model_Path_Update(fileNamePath);
-        pushDefToDB(report, fileNamePath);
+        ACT_Report_Save(CORE_ID, fileNamePath + '.' + DEF_EXTENSION, enc.encode(JSON.stringify(report, null, 2)), () => {
+          pushDefToDB(report, fileNamePath);
+          // A very late answer, and the editor has moved on to another def.
+          if (gen !== defLoadGen) { log.warn('[save] confirmed after another def was loaded', fileNamePath); return; }
+          ACT_DefFileHash_Update(report.featureSet_sha1);
+          dispatch(DefConfAct.Def_Mark_Clean(saved));
+          ACT_Def_Model_Path_Update(fileNamePath);
+          // The sidecar is also rewritten when the picture has been RE-TAKEN onto
+          // an existing name. Skipping it there kept a <def>.png of the previous
+          // part while the def described the new one -- and that file is what the
+          // shape locator trains from, so the recipe would have gone on matching
+          // the old part under the new name.
+          const _retaken = !!edit_info.__img_fresh_capture;
+          // Once the real sidecar exists under the def's own name, the scratch
+          // one is no longer the thing to point at -- and not before: if this
+          // write fails, the scratch file is the only template there is.
+          const templateSaved = () => dispatch(DefConfAct.EditInfo_Patch({
+            __tmp_ref_image_path: undefined, __img_fresh_capture: false }));
+          if (!existed || _retaken) {
+            log.info("[action] cache-img-save", { existed, retaken: _retaken });
+            ACT_Cache_Img_Save(CORE_ID, fileNamePath, undefined, templateSaved);
+          }
+          else {
+            log.info("[action] cache-img-save skipped (def exists; keeping original image)");
+            templateSaved();
+          }
+        }, done);
       };
       setFileSavingCallBack(undefined);
 
@@ -2669,7 +2767,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
       const shareRoot = machine_custom_setting && machine_custom_setting.def_share_root;
       const underShare = !!(shareRoot && pathIsUnder(fileNamePath, shareRoot));
       const proceed = () => {
-        const sameFile2 = existed && edit_info.defModelPath === fileNamePath;
+        const sameFile2 = existed && samePath(edit_info.defModelPath, fileNamePath);
         if (!sameFile2 || edit_info.DefFileHash === undefined) { commitSave(); return; }
         checkHashThenSave();
       };
@@ -2761,10 +2859,21 @@ function DEFCONF_MODE_NEUTRAL_UI({})
       proceed();
 
       function checkHashThenSave() {
-      const sameFile = existed && edit_info.defModelPath === fileNamePath;
+      const sameFile = existed && samePath(edit_info.defModelPath, fileNamePath);
       if (!sameFile || edit_info.DefFileHash === undefined) { commitSave(); return; }
+      // Bounded, like the write itself: with no answer here the save never even
+      // started, and nothing on screen said so.
+      const checked = beginWait();
+      let over = false;
+      const timer = setTimeout(() => {
+        over = true; checked();
+        log.error('[save-conflict] no reply; nothing was written', fileNamePath);
+        Modal.error({ title: '存檔沒有回應',
+          content: '核心沒有回覆,檔案沒有寫入。編輯內容還在,請再存一次。' });
+      }, 10000);
       ACT_WS_SEND_BPG(CORE_ID, "LD", 0, { filename: fileNamePath + '.' + DEF_EXTENSION }, undefined, {
         resolve: (pkts) => {
+          clearTimeout(timer); if (over) return; checked();
           const fl = (pkts || []).find(p => p.type == "FL");
           const onDiskSha1 = fl && fl.data && fl.data.featureSet_sha1;
           // Legacy def without a sha1, or unreadable reply: nothing to compare
@@ -2780,6 +2889,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
           });
         },
         reject: () => {
+          clearTimeout(timer); if (over) return; checked();
           // Cannot read the on-disk file (deleted since load?). The save
           // recreates it; nothing to conflict with.
           log.warn("[save-conflict] could not re-read on-disk def; saving");
@@ -2843,7 +2953,7 @@ function DEFCONF_MODE_NEUTRAL_UI({})
       addClass="layout black vbox"
       onClick={() =>{
         let defFile_New=defFileGeneration(edit_info);
-        if(defFile_New.featureSet_sha1===edit_info.DefFileHash)
+        if(!defIsDirty(edit_info,defFile_New))
         {
           ACT_EXIT();
         }
@@ -2861,6 +2971,9 @@ function DEFCONF_MODE_NEUTRAL_UI({})
           const _same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
           const _keys = [...new Set([...Object.keys(_loaded), ...Object.keys(_now)])]
             .filter((k) => !_skip[k] && !_same(_loaded[k], _now[k]));
+          if (!_same(GetObjElement(_loaded, ["__decorator", "control_margin_info"]) || {},
+                     GetObjElement(_now, ["__decorator", "control_margin_info"]) || {}))
+            _keys.push('control_margin_info');
           // String() around the stringify, because JSON.stringify(undefined)
           // returns undefined -- not "undefined" -- and .slice() on that throws.
           // A key that exists on one side and not the other is the COMMONEST
@@ -3367,11 +3480,24 @@ function DEFCONF_MODE_NEUTRAL_UI({})
       text="load" onClick={() => {
         setFileSelectedCallBack(()=>(filePath, fileInfo) => {
           let fileNamePath = stripExtension(filePath, DEF_EXTENSION);
-
-          loadDefFile(fileNamePath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,CORE_ID,dispatch);
-          ACT_Def_Model_Path_Update(fileNamePath);
-          noteRecentDefFile(fileNamePath, fileInfo, DEF_EXTENSION);   // was missing: 載入 here never reached 近期檔案
           setFileSelectedCallBack(undefined);
+          // The path follows the def, it does not lead it: set before the reply,
+          // a failed load left recipe A on screen under B's name, and the next
+          // save offered to overwrite B with it.
+          const go = () => loadDefFile(fileNamePath,ACT_DefConf_Lock_Level_Update,ACT_WS_SEND_BPG,CORE_ID,dispatch,{keepOnFail:true})
+            .then((ok) => {
+              if (!ok) return;
+              ACT_Def_Model_Path_Update(fileNamePath);
+              noteRecentDefFile(fileNamePath, fileInfo, DEF_EXTENSION);   // was missing: 載入 here never reached 近期檔案
+            });
+          if (!defIsDirty(edit_info)) { go(); return; }
+          Modal.confirm({
+            title: '目前的變更還沒存檔',
+            content: '載入別的設定檔,目前編輯中還沒存的內容會消失。',
+            okText: '先回去存檔',
+            cancelText: '丟掉變更,繼續載入',
+            onCancel: () => { log.warn('[load] discarding unsaved def edits'); go(); },
+          });
         })
 
       }} />,
@@ -3402,11 +3528,9 @@ function DEFCONF_MODE_NEUTRAL_UI({})
         // set of states nobody would enumerate correctly. One rule instead:
         // starting a new object starts from the last saved state.
         //
-        // Same dirtiness test as the back button (featureSet_sha1 vs the hash
-        // the def was loaded with), deliberately: two different answers to "is
+        // Same dirtiness test as the back button (defIsDirty), deliberately: two different answers to "is
         // this dirty" is worse than either answer.
-        const _now = defFileGeneration(edit_info);
-        const _dirty = _now.featureSet_sha1 !== edit_info.DefFileHash;
+        const _dirty = defIsDirty(edit_info);
         const _openTake = () => {
           // CLEAR THE POST-LOAD DISPLAY LOCK, ONCE, BEFORE THE DIALOG EXISTS.
           //
@@ -4214,9 +4338,14 @@ function GenTarEditUI({ edit_tar_info, shape_list, Info_decorator, ec_canvas,
 // normalised separators, a trailing one on the root so "defs_old" is not
 // treated as inside "defs", and case-insensitive because these are Windows
 // paths. The core is the one that ENFORCES; this only decides whether to warn.
+const normPath = (x) => String(x).split('\\').join('/').replace(/[/]{2,}/g, '/').toLowerCase();
+// The browser and the save dialog join folder and name differently ("rec/x" and
+// "rec\\/x"), so comparing the text called one file two, and the check for
+// somebody else's changes was skipped.
+const samePath = (a, b) => !!a && !!b && normPath(a) === normPath(b);
 export function pathIsUnder(p, root) {
   if (!p || !root) return false;
-  const n = (x) => String(x).split('\\').join('/').replace(/[/]{2,}/g, '/').toLowerCase();
+  const n = normPath;
   let t = n(p), r = n(root);
   if (!r.endsWith('/')) r += '/';
   return t.startsWith(r);
@@ -4302,6 +4431,19 @@ function DefConfImageSwitcher() {
 
 
 class APP_DEFCONF_MODE extends React.Component {
+
+  // While the padlock is on the reducer drops every edit. Said where the hand
+  // already is, with the way out on it: a field that takes a number and keeps
+  // the old one looks exactly like a field that worked.
+  lockNotice() {
+    if (this.props.defConf_lock_level == 0) return null;
+    return <div key="lockNotice" data-testid="lock-notice"
+      style={{ padding: 8, background: '#fff3cd', color: '#5c4400', fontSize: 14, lineHeight: 1.6 }}>
+      <LockOutlined /> 目前是唯讀,修改不會生效。
+      <Button type="primary" block style={{ marginTop: 6, height: 40 }}
+        onClick={() => this.props.ACT_DefConf_Lock_Level_Update(0)}>解鎖編輯</Button>
+    </div>;
+  }
 
   componentDidMount() {
     
@@ -4573,11 +4715,19 @@ class APP_DEFCONF_MODE extends React.Component {
             onClick={() => this.props.ACT_Fail()} />,
 
           <div key="EDIT_Text" className="s width8 lblue vbox" style={{ color: '#333' }}>EDIT</div>,
-          <div key="HLINE" className="s HX0_1"></div>
+          <div key="HLINE" className="s HX0_1"></div>,
+          this.lockNotice()
         ]
 
         if (this.props.edit_tar_info != null) {
-          MenuSet.push(<GenTarEditUI key="tarEditUI" ec_canvas={this.ec_canvas} {...this.props} />);
+          const locked = this.props.defConf_lock_level != 0;
+          // fieldset: `disabled` reaches every input and button inside.
+          // pointerEvents covers the controls that are plain divs.
+          MenuSet.push(<fieldset key="tarEditUI" disabled={locked}
+            style={{ border: 0, padding: 0, margin: 0, minWidth: 0,
+                     ...(locked ? { opacity: 0.55, pointerEvents: 'none' } : {}) }}>
+            <GenTarEditUI ec_canvas={this.ec_canvas} {...this.props} />
+          </fieldset>);
 
           let on_DEL_Tar = (id) => {
             this.ec_canvas.SetShape(null, id);
@@ -4607,7 +4757,7 @@ class APP_DEFCONF_MODE extends React.Component {
             copy_shape.name = tmpName;
             this.ec_canvas.SetShape(copy_shape, undefined);
           }
-          if (this.props.edit_tar_info.id !== undefined) {
+          if (this.props.edit_tar_info.id !== undefined && !locked) {
             MenuSet.push(<BASE_COM.Button
               key="COPY_BTN"
               addClass="layout blue vbox"
@@ -4810,31 +4960,45 @@ class APP_DEFCONF_MODE extends React.Component {
 
               let measureShape=shapeListInOrder
                 .filter((shape)=>shape.type===UIAct.SHAPE_TYPE.measure);
+              const marginInfo0 = this.props.Info_decorator.control_margin_info || {};
+              let marginCtrl;
               this.setState({
                 ...this.state, modal_view: {
 
-                  title: "GOGOGO",
+                  title: "規格總表",
+                  okText: "套用",
+                  cancelText: "取消",
+                  okButtonProps: { disabled: this.props.defConf_lock_level != 0 },
                   onOk: () => {
-                    log.debug("[onOK]")
+                    const dumpInfo = marginCtrl.getMarginInfo();
+                    this.props.ACT_Shape_Decoration_Control_Margin_Info_Update(dumpInfo.control_margin_info);
+                    this.props.ACT_Shape_List_Update(this.props.shape_list.map(oshape=>{
+                      let newShape=dumpInfo.measureInfo.find(dshape=>dshape.id==oshape.id);
+                      if(newShape===undefined)return oshape;
+                      return {...oshape,...newShape};
+                    }));
                   },
-                  onCancel: () => { console.log("onCancel") },
+                  // false keeps the dialog open.
+                  onCancel: () => {
+                    const d = marginCtrl.getMarginInfo();
+                    const same = JSON.stringify([d.measureInfo, d.control_margin_info])
+                      === JSON.stringify([measureShape, marginInfo0]);
+                    if (same || this.props.defConf_lock_level != 0) return true;
+                    Modal.confirm({
+                      title: '放棄這張表的修改?',
+                      okText: '放棄修改', cancelText: '繼續編輯',
+                      onOk: () => this.setState({ modal_view: undefined }),
+                    });
+                    return false;
+                  },
                   view_update: () => {
                     return <>
-
+                      {this.lockNotice()}
                       <InspMarginEditor  
-                        control_margin_info={this.props.Info_decorator.control_margin_info}
+                        control_margin_info={marginInfo0}
                         measureInfo={measureShape}
                         DICT={this.props.DICT}
-                        onExitDump={(dumpInfo)=>{
-                          this.props.ACT_Shape_Decoration_Control_Margin_Info_Update(dumpInfo.control_margin_info);
-                          let originList = this.props.shape_list;
-                          let newList = originList.map(oshape=>{
-                            let newShape=dumpInfo.measureInfo.find(dshape=>dshape.id==oshape.id);
-                            if(newShape===undefined)return oshape;
-                            return {...oshape,...newShape};
-                          });
-                          this.props.ACT_Shape_List_Update(newList);
-                        }}
+                        onExtraCtrlUpdate={(ctrl)=>{ marginCtrl=ctrl; }}
                       />  
                     </>
                   }
@@ -4872,10 +5036,10 @@ class APP_DEFCONF_MODE extends React.Component {
     let AddtionalInfo = null;
     if (this.props.defConf_lock_level != 0)
       AddtionalInfo =
-        <div key="AddtionalInfo" className={"s overlay overlayright HXA"} style={{ width: "100px", backgroundColor: "black" }}
+        <div key="AddtionalInfo" className={"s overlay overlayright HXA"} style={{ width: "auto", padding: "8px 14px", backgroundColor: "black" }}
           onClick={()=>this.props.ACT_DefConf_Lock_Level_Update(0)}>
           {<LockOutlined />}
-          {" 鎖等級:" + this.props.defConf_lock_level}
+          {" 唯讀,點此解鎖"}
         </div>
 
 
@@ -4891,7 +5055,7 @@ class APP_DEFCONF_MODE extends React.Component {
           onCancel={(param) => {
             if (this.state.modal_view!==undefined && 
               this.state.modal_view.onCancel !== undefined) {
-              this.state.modal_view.onCancel(param);
+              if (this.state.modal_view.onCancel(param) === false) return;
             }
             this.setState({ ...this.state, modal_view: undefined });
           }}

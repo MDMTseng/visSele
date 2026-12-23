@@ -5,6 +5,7 @@ import * as DefConfAct from 'REDUX_STORE_SRC/actions/DefConfAct';
 import { xstate_GetCurrentMainState, GetObjElement, isString, shapeDefFingerprint } from 'UTIL/MISC_Util';
 import { InspectionEditorLogic,UpdateListIDOrder,Edit_info_Empty,DEF_SCOPED_EDIT_INFO_KEYS,DEF_LOCALIZER_SCOPED_KEYS,MEASURERSULTRESION,effectiveLimits,seedSbmDefaults } from 'UTIL/InspectionEditorLogic';
 import { pickCtrlMargin } from 'UTIL/ctrlMarginPick';
+import { cleanMark, pruneCtrlMargin } from 'UTIL/defEditState';
 import { convertShapeForShapeBased } from '../../shapes/_caliperSeed';
 
 import { INSPECTION_STATUS } from 'UTIL/BPG_Protocol';
@@ -39,6 +40,19 @@ function Edit_info_reset(newState) {
   newState.edit_info._obj.reset();
 }
 
+
+// Drop the 製程 limit rows of measurements that are gone. See pruneCtrlMargin.
+function pruneMarginRows(edit_info, why) {
+  const dec = edit_info.__decorator;
+  if (!dec || !dec.control_margin_info) return;
+  const { info, removed } = pruneCtrlMargin(dec.control_margin_info,
+                                            edit_info._obj && edit_info._obj.shapeList);
+  if (!removed.length) return;
+  log.warn('[ctrl-margin] rows without a measurement removed (' + why + ')', removed);
+  edit_info.__decorator = { ...dec, control_margin_info: info };
+}
+
+const DEFCONF_EVENT_TYPES = new Set(Object.values(DefConfAct.EVENT));
 
 function Default_UICtrlReducer() {
   //ST = d;
@@ -912,6 +926,10 @@ function StateReducer(newState, action) {
           let matchWL = level1Filter.find(actT => actT === action.type);
           //console.log("action.type:"+action.type,"   ",matchWL);
           if (matchWL === undefined) {
+            // Only edits. Images and reports are dropped here by the hundred.
+            if (DEFCONF_EVENT_TYPES.has(action.type))
+              log.warn('[defconf-lock] edit dropped: ' + action.type,
+                { lock: newState.defConf_lock_level, quickVerify: newState.quick_verify_active });
             break;
           }
         }
@@ -1051,6 +1069,7 @@ function StateReducer(newState, action) {
               Edit_info_reset(newState);
               newState.edit_info = 
                 newState.edit_info._obj.rootDefInfoLoading(root_defFile,newState.edit_info);
+              pruneMarginRows(newState.edit_info, 'def loaded');
 
               
               if(bk_inspOptionalTag!==undefined)
@@ -1108,12 +1127,20 @@ function StateReducer(newState, action) {
             break;
           }
 
+          case DefConfAct.EVENT.Def_Mark_Clean:
+            // A def refused by the integrity check leaves nothing loaded.
+            if (action.data === undefined && !newState.edit_info.DefFileHash) break;
+            newState.edit_info = { ...newState.edit_info,
+              ...(action.data || cleanMark(newState.edit_info)) };
+            break;
+
           case DefConfAct.EVENT.Shape_List_Update:
             newState.edit_info._obj.SetShapeList(action.data);
             newState.edit_info.edit_tar_info = null;
             newState.edit_info.__decorator.list_id_order =
               UpdateListIDOrder(newState.edit_info.__decorator.list_id_order, newState.edit_info._obj.shapeList);
             newState.edit_info.inherentShapeList = newState.edit_info._obj.UpdateInherentShapeList();
+            pruneMarginRows(newState.edit_info, 'list replaced');
             break;
 
           case DefConfAct.EVENT.Edit_Tar_Update:
@@ -1507,6 +1534,8 @@ function StateReducer(newState, action) {
 
               newState.edit_info.inherentShapeList =
                 newState.edit_info._obj.UpdateInherentShapeList();
+
+              if (action.data.shape == null) pruneMarginRows(newState.edit_info, 'shape deleted');
 
               if (newID !== undefined) {//If this time it's not for adding new shape(ie, newID is not undefined)
                 

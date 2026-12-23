@@ -6,6 +6,7 @@ export const EVENT = {
   Edit_Tar_Ele_Cand_Update:"Edit_Tar_Ele_Cand_Update",
   Shape_List_Update:"Shape_List_Update",
   Def_Retake:"Def_Retake",
+  Def_Mark_Clean:"Def_Mark_Clean",
   Instrument_Mmpp_Set:"Instrument_Mmpp_Set",
   Shape_Set:"Shape_Set",
   Shape_Decoration_ID_Order_Update:"Shape_Decoration_ID_Order_Update",
@@ -79,6 +80,17 @@ export function Instrument_Mmpp_Set(mmpp)
 {
   return {
     type: EVENT.Instrument_Mmpp_Set, data: mmpp
+  }
+}
+
+// The def in the editor now equals a file on disk. With no argument it is the one
+// just loaded; after a save, pass what was WRITTEN -- an edit made while the
+// write was in flight is not in that file and must still count as unsaved.
+export function Def_Mark_Clean(mark)
+{
+  return {
+    type: EVENT.Def_Mark_Clean, data: mark,
+    IGNORE_DEFCONF_LOCK: true,
   }
 }
 
