@@ -164,12 +164,41 @@ static bool profile_to_edge(const float *profile, int nAcross, float step, float
     }
     prof = sm.data();
   }
-  for (int i = 1; i < nAcross - 1; i++) grad[i] = prof[i + 1] - prof[i - 1];
-  grad[0] = grad[1]; grad[nAcross - 1] = grad[nAcross - 2];
+  const bool wide = edge.span > EDGE_SPAN_MIN;
+  std::vector<uint8_t> usable;                  // filled only for the centroid rule
+  if (edge_effective_centroid(edge) > 0) usable.assign(nAcross, 0);
+  if (wide)
+  {
+    // Taps at i +- half the span, so the hump stays centred on the edge.
+    // Between samples when the half span is not whole. Where a tap would leave
+    // the window, or the stretch between the taps is not all image, there is no
+    // difference to take and the gradient stays 0.
+    const float h = 0.5f * std::min(edge.span, EDGE_SPAN_MAX) / step;
+    const int hi = (int)h, H = (int)ceilf(h);
+    const float f = h - hi;
+    std::vector<int> bad(nAcross + 1, 0);       // prefix count of not-image samples
+    for (int i = 0; i < nAcross; i++) bad[i + 1] = bad[i] + ((valid && !valid[i]) ? 1 : 0);
+    for (int i = H; i + H < nAcross; i++)
+    {
+      if (bad[i + H + 1] != bad[i - H]) continue;
+      const float up = prof[i + hi] + f * (prof[i + H] - prof[i + hi]);
+      const float dn = prof[i - hi] + f * (prof[i - H] - prof[i - hi]);
+      grad[i] = up - dn;
+      usable[i] = 1;
+    }
+  }
+  else
+  {
+    for (int i = 1; i < nAcross - 1; i++) grad[i] = prof[i + 1] - prof[i - 1];
+    grad[0] = grad[1]; grad[nAcross - 1] = grad[nAcross - 2];
+    if (!usable.empty())
+      for (int i = 1; i < nAcross - 1; i++)
+        usable[i] = !valid || (valid[i - 1] && valid[i] && valid[i + 1]);
+  }
   // Kill the gradient wherever the central difference reads a sample that is
   // not image. The taps for i are i-1 and i+1, so those are what is checked --
   // matching the guard to the arithmetic, exactly as SearchPointCV does.
-  if (valid)
+  if (valid && !wide)
   {
     for (int i = 1; i < nAcross - 1; i++)
       if (!valid[i - 1] || !valid[i] || !valid[i + 1]) grad[i] = 0;
@@ -185,7 +214,8 @@ static bool profile_to_edge(const float *profile, int nAcross, float step, float
   // needs to see the profile for.
   if (outGrad) *outGrad = grad;
   float pos, str;
-  if (!edge_select(grad.data(), nAcross, edge, &pos, &str, outInfo)) return false;
+  if (!edge_select(grad.data(), nAcross, edge, &pos, &str, outInfo,
+                   usable.empty() ? nullptr : usable.data())) return false;
   if (outPos) *outPos = pos;
   float t_edge = -L + pos * step;
   if (outPt) *outPt = acvVecAdd(center, acvVecMult(s, t_edge));
@@ -255,7 +285,11 @@ bool caliper_measure(const cv::Mat &gray, acv_XY center, acv_XY searchDir,
     profile[i] = (cnt > 0) ? (float)(sum / cnt) : 0;
     vprof[i] = (cnt > 0) ? 1 : 0;
   }
-  if (outProfile) *outProfile = profile;
+  if (outProfile)
+  {
+    *outProfile = profile;
+    for (int i = 0; i < nAcross; i++) if (!vprof[i]) (*outProfile)[i] = -1.0f;   // no image, not black
+  }
   return profile_to_edge(profile.data(), nAcross, step, L, p.edge, center, s,
                          outPt, outStrength, outInfo, outPos, vprof.data(), outGrad);
 }
@@ -445,9 +479,9 @@ CaliperLineResult caliper_locate_line(const cv::Mat &gray, acv_XY p0, acv_XY p1,
     acv_XY pt; float str, pos = -1; EdgeSelectInfo info;
     std::vector<float> grad;
     bool ok = caliper_measure(gray, c, perp, cal, bacpac, &pt, &str, &info,
-                              dbg ? &profile : nullptr, &pos,
+                              (dbg || wantProf) ? &profile : nullptr, &pos,
                               wantProf ? &grad : nullptr);
-    if (wantProf) { r.prof.grad.push_back(std::move(grad)); r.prof.sel.push_back(ok ? pos : -1.f); }
+    if (wantProf) { r.prof.grad.push_back(std::move(grad)); r.prof.raw.push_back(profile); r.prof.sel.push_back(ok ? pos : -1.f); }
     // Lens-undistort BEFORE the fit so a distortion-curved edge fits the true
     // straight line, not a biased one. We also undistort the nominal anchor
     // `c` so the missed-caliper visualization (stored as a CaliperHit with
@@ -611,9 +645,9 @@ CaliperCircleResult caliper_locate_circle(const cv::Mat &gray, acv_XY center0, f
     acv_XY pt; float str, pos = -1; EdgeSelectInfo info;
     std::vector<float> prof, grad;
     bool ok = caliper_measure(gray, c, dir, cal, bacpac, &pt, &str, &info,
-                              dbg ? &prof : nullptr, &pos,
+                              (dbg || wantProf) ? &prof : nullptr, &pos,
                               wantProf ? &grad : nullptr);
-    if (wantProf) { r.prof.grad.push_back(std::move(grad)); r.prof.sel.push_back(ok ? pos : -1.f); }
+    if (wantProf) { r.prof.grad.push_back(std::move(grad)); r.prof.raw.push_back(prof); r.prof.sel.push_back(ok ? pos : -1.f); }
     // Undistort the inlier hit (used for the Kasa fit) and the nominal radial
     // anchor (used as the missed-caliper marker at status=0) -- see
     // caliper_locate_line for the rationale and the NaN demote-on-divergence.

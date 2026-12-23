@@ -120,6 +120,7 @@ struct SearchPointClip
 struct CaliperProfiles
 {
   std::vector<std::vector<float>> grad;   // one per caliper, nAcross entries
+  std::vector<std::vector<float>> raw;    // the same samples as averaged gray, before smoothing; -1 = no image
   std::vector<float> sel;                 // one per caliper: the sample index the selector chose, -1 = none
   float step = 0;                         // px between samples across the edge
   float L    = 0;                         // half-span; i=0 sits at -L
@@ -244,6 +245,8 @@ typedef struct featureDef_circle{
   float edge_min_strength;
   float edge_rel_strength;
   float edge_sigma;
+  float edge_span;
+  float edge_centroid;
   vector <ContourFetch::ptInfo> tmp_pt;
   Roughness_INFO ri;
 }featureDef_circle;
@@ -298,6 +301,8 @@ typedef struct featureDef_line{
   float edge_min_strength;
   float edge_rel_strength; // floor = max(min_strength, rel_strength * strongest); 0 = absolute floor
   float edge_sigma;        // across-edge Gaussian, px; 0 = none
+  float edge_span;         // px between the two samples subtracted; <=2 = central difference
+  float edge_centroid;     // 0 = parabola at the peak, >0 = hump centroid down to this share
   // AUX LINE: a line THROUGH TWO POINTS instead of a fitted edge. When both ids
   // are >= 0 the line is not searched for at all -- TreeExecution resolves the
   // two referenced points (search_point / aux_point / arc centre, whatever
@@ -666,6 +671,8 @@ typedef struct FeatureReport_lineReport{
   // Only when DEBUG_EMIT edge_profile is on; nothing is sampled for it
   // otherwise. See CaliperProfiles.
   CaliperProfiles cal_prof;
+  // Why this line is NA, as on the circle below.
+  char na_reason[96] = {0};
 }FeatureReport_lineReport;
 
 

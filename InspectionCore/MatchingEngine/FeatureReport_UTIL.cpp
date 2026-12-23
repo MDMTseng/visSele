@@ -272,7 +272,7 @@ static void AddCalHits2JSON(cJSON *parent, const std::vector<CaliperHit> &hits, 
 
 // The across-edge gradient behind every caliper on this primitive, ungated.
 //
-//   edge_profile: { step, L, g: [[...],[...]] }
+//   edge_profile: { step, L, g: [[...],[...]], raw: [[...],[...]], sel: [...] }
 //
 // g[i] is caliper i, in the same order as cal_hits, so the panel can pair a
 // profile with the hit it produced. Sample j of a profile sits at
@@ -299,6 +299,15 @@ static void AddCalProfile2JSON(cJSON *parent, const CaliperProfiles &prof)
   for (const std::vector<float> &one : prof.grad)
     cJSON_AddItemToArray(g, cJSON_CreateFloatArray(one.data(), (int)one.size()));
   cJSON_AddItemToObject(o, "g", g);
+  // raw[i]: the gray profile g[i] came from, unsmoothed (-1 = off the image),
+  // so other smoothing/span settings can be tried without another inspection.
+  if (prof.raw.size() == prof.grad.size())
+  {
+    cJSON *raw = cJSON_CreateArray();
+    for (const std::vector<float> &one : prof.raw)
+      cJSON_AddItemToArray(raw, cJSON_CreateFloatArray(one.data(), (int)one.size()));
+    cJSON_AddItemToObject(o, "raw", raw);
+  }
   // Which sample the selector chose per caliper (-1 = none). The panel used
   // to guess this as "the strongest peak of the polarity", which is wrong
   // for first/last/nth and for a stronger neighbouring edge.
@@ -571,6 +580,8 @@ cJSON* acv_LineFitVector2JSON(const vector< FeatureReport_lineReport> &vec, acv_
     cJSON_AddStringToObject(lfj, "name", vec[j].def->name);
     if(vec[j].status!=FeatureReport_sig360_circle_line_single::STATUS_NA)
       acv_LineFit2JSON(lfj,vec[j].line,center_offset);
+    else if(vec[j].na_reason[0] != 0)
+      cJSON_AddStringToObject(lfj, "na_reason", vec[j].na_reason);
     AddCalHits2JSON(lfj, vec[j].cal_hits, center_offset);
     AddCalProfile2JSON(lfj, vec[j].cal_prof);
     cJSON_AddItemToArray(detectedLines_jarr, lfj );

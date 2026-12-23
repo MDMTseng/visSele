@@ -267,7 +267,7 @@ int FeatureManager_sig360_circle_line::parse_arcData(cJSON *circle_obj)
   cir.fit_mode = 0;  // 0=ls, 1=outer, 2=inner (LS-center envelope variants)
   // default caliper edge: dominant FALLING edge (white->dark) silhouette; explicit overrides.
   cir.edge_method = EdgeSelectParams::STRONGEST; cir.edge_polarity = EdgeSelectParams::FALLING;
-  cir.edge_rel_strength = 0.15f; cir.edge_sigma = 0;
+  cir.edge_rel_strength = 0.15f; cir.edge_sigma = 0; cir.edge_span = 0; cir.edge_centroid = 0;
   cir.edge_nth = 0; cir.edge_min_strength = 0;
   {
     char *loc = (char *)JFetch(circle_obj, "locating", cJSON_String);
@@ -296,6 +296,8 @@ int FeatureManager_sig360_circle_line::parse_arcData(cJSON *circle_obj)
       cir.edge_min_strength = JFetch_NUMBER_ex(edgeo, "min_strength", 0);
       cir.edge_rel_strength = JFetch_NUMBER_ex(edgeo, "rel_strength", 0.15f);
       cir.edge_sigma        = JFetch_NUMBER_ex(edgeo, "sigma", 0);
+      cir.edge_span         = JFetch_NUMBER_ex(edgeo, "span", 0);
+      cir.edge_centroid     = JFetch_NUMBER_ex(edgeo, "centroid", 0);
     }
     // Envelope fit mode — top-level on the arc def. "ls" (default) | "outer" | "inner".
     char *fm = (char *)JFetch(circle_obj, "fit_mode", cJSON_String);
@@ -1938,7 +1940,7 @@ int FeatureManager_sig360_circle_line::parse_auxLineData(cJSON *jobj)
   line.cal_length = -1; line.cal_step = -1; line.cal_min_inliers = 0; line.cal_max_error = 0;
   line.cal_soft_reject = 0;
   line.edge_method = EdgeSelectParams::STRONGEST; line.edge_polarity = EdgeSelectParams::FALLING;
-  line.edge_rel_strength = 0.15f; line.edge_sigma = 0; line.edge_nth = 0; line.edge_min_strength = 0;
+  line.edge_rel_strength = 0.15f; line.edge_sigma = 0; line.edge_span = 0; line.edge_centroid = 0; line.edge_nth = 0; line.edge_min_strength = 0;
   line.aux_pt1_id = (int)*a;
   line.aux_pt2_id = (int)*b;
   if (line.aux_pt1_id == line.aux_pt2_id)
@@ -2026,7 +2028,7 @@ int FeatureManager_sig360_circle_line::parse_lineData(cJSON *line_obj)
   // default caliper edge: dominant FALLING edge (white->dark), matching the backlit
   // dark-object-on-bright silhouette. Explicit def "edge.polarity" overrides.
   line.edge_method = EdgeSelectParams::STRONGEST; line.edge_polarity = EdgeSelectParams::FALLING;
-  line.edge_rel_strength = 0.15f; line.edge_sigma = 0;
+  line.edge_rel_strength = 0.15f; line.edge_sigma = 0; line.edge_span = 0; line.edge_centroid = 0;
   line.edge_nth = 0; line.edge_min_strength = 0;
   {
     char *loc = (char *)JFetch(line_obj, "locating", cJSON_String);
@@ -2061,6 +2063,8 @@ int FeatureManager_sig360_circle_line::parse_lineData(cJSON *line_obj)
       line.edge_min_strength = JFetch_NUMBER_ex(edgeo, "min_strength", 0);
       line.edge_rel_strength = JFetch_NUMBER_ex(edgeo, "rel_strength", 0.15f);
       line.edge_sigma        = JFetch_NUMBER_ex(edgeo, "sigma", 0);
+      line.edge_span         = JFetch_NUMBER_ex(edgeo, "span", 0);
+      line.edge_centroid     = JFetch_NUMBER_ex(edgeo, "centroid", 0);
     }
   }
 
@@ -5243,6 +5247,8 @@ FeatureReport_circleReport FeatureManager_sig360_circle_line::CircleMatching_Rep
     cal.edge.min_strength = cdef.edge_min_strength;
     cal.edge.rel_strength = cdef.edge_rel_strength;
     cal.edge.sigma        = cdef.edge_sigma;
+    cal.edge.span         = cdef.edge_span;
+    cal.edge.centroid     = cdef.edge_centroid;
     acv_XY off = eT.getImgOffset();
     acv_XY cc = acvVecSub(center, off);
     CaliperCircleResult rr;
@@ -5630,6 +5636,8 @@ static FeatureReport_lineReport LineMatching_caliper(featureDef_line &lineDef, e
   cal.edge.min_strength = lineDef.edge_min_strength;
   cal.edge.rel_strength = lineDef.edge_rel_strength;
   cal.edge.sigma        = lineDef.edge_sigma;
+  cal.edge.span         = lineDef.edge_span;
+  cal.edge.centroid     = lineDef.edge_centroid;
 
   acv_XY off = eT.getImgOffset();
   acv_XY p0 = acvVecSub(lineDef.p0, off);
@@ -5711,6 +5719,16 @@ static FeatureReport_lineReport LineMatching_caliper(featureDef_line &lineDef, e
     // cal.min_inliers (default 2). Previously hardcoded `>= 5` which made
     // even a perfectly-fittable 3- or 4-inlier line fail unnecessarily.
     if (r.ok) Report.status = FeatureReport_sig360_circle_line_single::STATUS_SUCCESS;
+  }
+  else
+  {
+    // The numbers that separate the causes: nothing found = the window, the
+    // polarity or the floor; found but few kept = the hits do not lie on one
+    // line within max_error. Same shape as the circle's.
+    snprintf(Report.na_reason, sizeof(Report.na_reason),
+             "line fit failed: %d calipers placed, %d found an edge, %d kept, %d needed",
+             lineDef.cal_count, r.nValid, r.nInlier,
+             lineDef.cal_min_inliers > 0 ? lineDef.cal_min_inliers : CALIPER_MIN_COUNT_LINE);
   }
   // Per-caliper hits → Report.cal_hits (rebased to image coords). All hits
   // are copied (including missed ones, which carry the caliper's nominal

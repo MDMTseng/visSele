@@ -21,8 +21,53 @@ int edge_polarity_from_string(const char *s)
   return EdgeSelectParams::ANY;
 }
 
+// Candidates as whole humps, for the centroid rule. Strongest first, each hump
+// claims every neighbour of the same sign down to `share` of its own peak, so
+// noise ripples on one flat top are one candidate and not several -- counted
+// separately they would shift first/nth and read as competing edges.
+//
+// A hump still above the cut where the usable profile ends is cut off, and the
+// centroid of half a hump is a wrong position with nothing to show for it. It
+// is dropped: a missed caliper is visible, a shifted one is not.
+struct EdgeHump { float pos, strength, signedV; };
+static void edge_humps(const float *g, int n, const EdgeSelectParams &p, float floor_,
+                       float share, const unsigned char *usable, std::vector<EdgeHump> &out)
+{
+  auto ends = [&](int i) { return i < 0 || i >= n || (usable && !usable[i]); };
+  std::vector<int> top;
+  for (int i = 1; i < n - 1; i++)
+  {
+    if (p.polarity == EdgeSelectParams::RISING  && g[i] <= 0) continue;
+    if (p.polarity == EdgeSelectParams::FALLING && g[i] >= 0) continue;
+    const float a = fabsf(g[i - 1]), b = fabsf(g[i]), c = fabsf(g[i + 1]);
+    if (b > floor_ && b >= a && b >= c && (b > a || b > c)) top.push_back(i);
+  }
+  std::stable_sort(top.begin(), top.end(), [&](int a, int b) { return fabsf(g[a]) > fabsf(g[b]); });
+  std::vector<char> taken(n, 0);
+  for (int t : top)
+  {
+    if (taken[t]) continue;
+    const float sgn = g[t] > 0 ? 1.0f : -1.0f, peak = fabsf(g[t]), cut = share * peak;
+    int l = t, r = t;
+    while (l > 0     && !taken[l - 1] && g[l - 1] * sgn > cut) l--;
+    while (r < n - 1 && !taken[r + 1] && g[r + 1] * sgn > cut) r++;
+    // Weighted by the height ABOVE the cut, so a sample entering or leaving at
+    // the cut carries no weight and the position does not step.
+    double sw = 0, sx = 0;
+    for (int i = l; i <= r; i++)
+    {
+      const double w = g[i] * sgn - cut;
+      sw += w; sx += w * i; taken[i] = 1;
+    }
+    if (ends(l - 1) || ends(r + 1) || !(sw > 0)) continue;
+    out.push_back({ (float)(sx / sw), peak, g[t] });
+  }
+  std::sort(out.begin(), out.end(), [](const EdgeHump &a, const EdgeHump &b) { return a.pos < b.pos; });
+}
+
 bool edge_select(const float *g, int n, const EdgeSelectParams &p,
-                 float *outPos, float *outStrength, EdgeSelectInfo *outInfo)
+                 float *outPos, float *outStrength, EdgeSelectInfo *outInfo,
+                 const unsigned char *usable)
 {
   if (outInfo) *outInfo = EdgeSelectInfo();
   if (!g || n < 3) return false;
@@ -39,7 +84,16 @@ bool edge_select(const float *g, int n, const EdgeSelectParams &p,
 
   struct Peak { float pos; float strength; float signedV; float sharp; };
   std::vector<Peak> peaks;
-  for (int i = 1; i < n - 1; i++)
+  const float share = edge_effective_centroid(p);
+  if (share > 0)
+  {
+    std::vector<EdgeHump> humps;
+    edge_humps(g, n, p, floor_, share, usable, humps);
+    // sharp = 1: the curvature at the top of a hump says nothing about how well
+    // its centroid is placed, so it must not discount the caliper's weight.
+    for (const EdgeHump &h : humps) peaks.push_back({ h.pos, h.strength, h.signedV, 1.0f });
+  }
+  else for (int i = 1; i < n - 1; i++)
   {
     float gi = g[i];
     // polarity gate

@@ -197,3 +197,28 @@ The second one drives the real binary through `--insp`, which is the only way
 to exercise def parse → cache → localization → caliper → judgement from a
 shell. Use `INSP_AREA_BYPASS=1` when inspecting a TRAINING image: `--insp`
 enforces the production station and the part in a training image is not at it.
+
+## `edge` profile knobs (line and arc calipers), 2026-12-23
+
+How the averaged across-edge profile becomes one position. Absent = the
+behaviour before they existed, bit for bit (492 images, one thread).
+
+| key | default | meaning |
+|---|---|---|
+| `sigma` | 0 | Gaussian smoothing of the profile, px |
+| `span` | 2 | px between the two samples subtracted (max 64). 2 or less is the plain central difference. The response is a sum, so `min_strength` has to be set again after changing it |
+| `centroid` | 0 | 0 = parabola at the strongest sample. Above 0 (max 0.95) = centroid of the whole hump down to this share of its peak. With `span` above 2 and this unset, 0.3 is used |
+
+A hump cut off by the end of the search window is not a candidate, so an edge
+closer than about `span`/2 to the end is a miss rather than a shifted hit.
+
+Single synthetic caliper, position scatter in px (300 trials, noise sd 3 gray):
+
+| edge blur (sigma, px) | default | `sigma` 3 | `span` 8 | `span` 16 |
+|---|---|---|---|---|
+| 1 | 0.03 | 0.02 | 0.02 | 0.02 |
+| 3 | 0.37 | 0.04 | 0.03 | 0.03 |
+| 6 | 1.28 | 0.14 | 0.06 | 0.04 |
+
+On a step under one pixel wide `span` 8 scatters slightly more than the default
+(0.09 against 0.04 px), so it is not a setting to turn on everywhere.

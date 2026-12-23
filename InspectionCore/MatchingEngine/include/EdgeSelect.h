@@ -32,7 +32,31 @@ struct EdgeSelectParams
   // several adjacent gradient maxima without it, and first/nth then pick an
   // edge of the hump rather than its centre.
   float sigma = 0;
+  // Distance between the two profile samples that are subtracted, in px.
+  // 2 (or anything below) = the plain central difference p[i+1]-p[i-1]. An
+  // edge blurred over many pixels answers that with a low plateau whose
+  // maximum is wherever the noise says; differencing across the blur instead
+  // makes one tall hump. The response is a sum, not an average, so
+  // min_strength has to be set again after changing this.
+  float span = 0;
+  // 0 = parabola through the strongest sample. >0 = the centroid of the whole
+  // hump, down to this share of its peak. A span above 2 always uses it
+  // (EDGE_SPAN_CENTROID if unset): a sharp step differenced across a wide span
+  // is a flat top, and a parabola through equal samples has no vertex.
+  float centroid = 0;
 };
+
+#define EDGE_SPAN_MIN       2.0f
+#define EDGE_SPAN_MAX       64.0f
+#define EDGE_CENTROID_MAX   0.95f
+#define EDGE_SPAN_CENTROID  0.3f
+
+// The centroid share the selector really uses; 0 = parabola.
+static inline float edge_effective_centroid(const EdgeSelectParams &p)
+{
+  if (p.centroid > 0) return p.centroid < EDGE_CENTROID_MAX ? p.centroid : EDGE_CENTROID_MAX;
+  return (p.span > EDGE_SPAN_MIN) ? EDGE_SPAN_CENTROID : 0.0f;
+}
 
 // Extra characteristics of the chosen edge, for quality/abnormality checks
 // (e.g. anchor/datum validation). Filled when an EdgeSelectInfo* is passed.
@@ -49,9 +73,12 @@ struct EdgeSelectInfo
 // signedGrad[n] = signed intensity gradient along the ray. Returns true and the
 // sub-pixel peak position (in [0,n-1]) + its |grad| strength, or false if no
 // matching peak. quality is the peak strength (higher = sharper/cleaner).
+// usable (optional, centroid rule only): 0 where no gradient could be taken; a
+// hump that runs into such a sample is cut off and is not a candidate.
 // outInfo (optional) receives runner-up/polarity/peak-count for abnormality checks.
 bool edge_select(const float *signedGrad, int n, const EdgeSelectParams &p,
-                 float *outPos, float *outStrength, EdgeSelectInfo *outInfo = nullptr);
+                 float *outPos, float *outStrength, EdgeSelectInfo *outInfo = nullptr,
+                 const unsigned char *usable = nullptr);
 
 // Map config strings (for def parsing).
 int edge_method_from_string(const char *s);   // "strongest"/"first"/"last"/"middle"/"nth"
