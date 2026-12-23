@@ -5,6 +5,13 @@
 #include <unistd.h>
 #ifdef _WIN32
 #include <io.h>      // _commit
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h> // MoveFileExA
 #endif
 
 int getDataFromJsonObj(cJSON * obj,void **ret_ptr)
@@ -519,7 +526,7 @@ int WriteBytesToFileAtomic(uint8_t *data,size_t dataL,const char* path)
 #ifdef _WIN32
   // _commit is the Windows fsync. Without it the "durable" path was
   // fflush-only ON THE DEPLOYED PLATFORM: data in the OS cache, old file
-  // already removed below -- a power cut could lose both. (Process crash was
+  // already replaced below -- a power cut could lose both. (Process crash was
   // always fine; power loss was not.)
   if (_commit(_fileno(f)) != 0) { fclose(f); remove(tmp); return -1; }
 #else
@@ -527,11 +534,14 @@ int WriteBytesToFileAtomic(uint8_t *data,size_t dataL,const char* path)
 #endif
   if (fclose(f) != 0) { remove(tmp); return -1; }
 #ifdef _WIN32
-  remove(path);
-#endif
-  // Recovery note: a crash between the remove above and this rename leaves no
-  // <path> at all -- but <path>.tmp~ holds the complete, fsynced payload.
+  // One step, because rename() does not replace on Windows. Removing <path>
+  // first and then failing to rename lost BOTH copies: the old one was gone and
+  // the error path deletes the new one.
+  if (!MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+  { remove(tmp); return -1; }
+#else
   if (rename(tmp, path) != 0) { remove(tmp); return -1; }
+#endif
   return dataL;
 }
 

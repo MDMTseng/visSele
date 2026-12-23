@@ -9177,14 +9177,20 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
 
 
     }
-    // Bounded as well as sized (see tmp's declaration): the buffer is big
-    // enough today, and a future err_str growth must truncate instead of
-    // silently smashing the stack again.
     if (!defer_session_ss)
     {
-      snprintf(tmp, sizeof(tmp), "{\"start\":false,\"cmd\":\"%c%c\",\"ACK\":%s,\"errMsg\":\"%s\"}",
-              dat->tl[0], dat->tl[1], (session_ACK) ? "true" : "false", err_str);
-      bpg_dat = GenStrBPGData("SS", tmp);
+      // errMsg is ESCAPED. Most refusals name a file, and an unescaped
+      // C:\\Users makes the whole reply invalid JSON -- the UI then found no ACK
+      // in it at all and took a refused save for a good one.
+      std::string why;
+      for (const char *c = err_str; *c; c++)
+      {
+        if (*c == '"' || *c == '\\') { why += '\\'; why += *c; }
+        else why += ((unsigned char)*c < 0x20) ? ' ' : *c;
+      }
+      std::string ss_reply = std::string("{\"start\":false,\"cmd\":\"") + (char)dat->tl[0] + (char)dat->tl[1]
+        + "\",\"ACK\":" + (session_ACK ? "true" : "false") + ",\"errMsg\":\"" + why + "\"}";
+      bpg_dat = GenStrBPGData("SS", (char *)ss_reply.c_str());
       bpg_dat.pgID = dat->pgID;
 
       fromUpperLayer(bpg_dat, peer);
