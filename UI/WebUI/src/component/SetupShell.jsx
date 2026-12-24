@@ -26,7 +26,9 @@ export function useTall() {
 export function SetupFrame({ v2, picture, children }) {
   const tall = useTall();
   return <div style={{ position: 'absolute', top: 0, left: 0, width: '100%', height: '100%', ...(v2 ? { display: 'flex', flexDirection: tall ? 'column' : 'row-reverse' } : {}) }}>
-    <div key="picture" className={v2 ? 'overlayCon' : 'HXF'} style={v2 ? { flex: 1, minWidth: 0, minHeight: 0 } : undefined}>{picture}</div>
+    <div key="picture" className={v2 ? 'overlayCon' : 'HXF'} style={v2 ? { flex: 1, minWidth: 0, minHeight: 0 }
+      // Out of the flow: the old menu has no `top` and lands below whatever is in it.
+      : { position: 'absolute', top: 0, left: 0, width: '100%' }}>{picture}</div>
     {children}
   </div>;
 }
