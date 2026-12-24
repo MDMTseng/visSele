@@ -1,19 +1,17 @@
 // New Calibration UI — chessboard (lens) + bright/dark field capture.
-// Stage 1: scaffold only. Real capture / BPG wiring lands in follow-up tasks
-// (see #63-#67). Keep BackLightCalibUI alongside until this fully replaces it.
+// The lens part is component/LensCalibPanel.jsx; this file owns the live
+// preview, the camera stream, the stored pictures and the field capture.
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { connect } from 'react-redux';
 import Tabs from 'antd/lib/tabs';
-import Button from 'antd/lib/button';
-import Card from 'antd/lib/card';
-import InputNumber from 'antd/lib/input-number';
-import Select from 'antd/lib/select';
-import Spin from 'antd/lib/spin';
 import ReactResizeDetector from 'react-resize-detector';
 import * as UIAct from 'REDUX_STORE_SRC/actions/UIAct';
 import * as DefConfAct from 'REDUX_STORE_SRC/actions/DefConfAct';
 import EC_CANVAS_Ctrl from './EverCheckCanvasComponent';
 import { CameraParamPanel } from './component/CameraParamPanel.jsx';
+import { LensCalibPanel, ShotStrip } from './component/LensCalibPanel.jsx';
+import { Btn, Num, Fold, CARD, DIM, LEVEL } from './component/setupKit.jsx';
+import { useTall } from './component/SetupShell.jsx';
 
 // Live preview canvas — minimal SLCALIB_CanvasComponent wrapper. Pulls c_state /
 // edit_info from redux so the streamed image (delivered via the usual BPG
@@ -93,8 +91,6 @@ const PreviewCanvas_rdx = connect(
 
 function CalibrationUI(props) {
   const [tab, setTab] = useState('chessboard');
-  const [squareMm, setSquareMm] = useState(1.0);
-  const [lensModel, setLensModel] = useState('telecentric');
   // Each shot: {ts, thumb (dataURL)}. Thumb is grabbed from the secCanvas at
   // capture time -- that's the offscreen canvas the proto SetImg renders the
   // streamed frame into, so it has the unscaled pixel data.
@@ -105,10 +101,7 @@ function CalibrationUI(props) {
   const [darkAvgN, setDarkAvgN] = useState(16);
   const [bright, setBright] = useState(null);        // {W, H, data}
   const [dark, setDark] = useState(null);
-  const [calibrating, setCalibrating] = useState(false);
-  const [calibStatus, setCalibStatus] = useState('');  // 'running' | 'ok' | 'fail'
-  const [calibMsg, setCalibMsg] = useState('');
-  const [calibReport, setCalibReport] = useState(null);
+  const tall = useTall();
   const [gridRows, setGridRows] = useState(16);
   const [gridCols, setGridCols] = useState(16);
   const [vignetteFrac, setVignetteFrac] = useState(0.5);
@@ -264,25 +257,6 @@ function CalibrationUI(props) {
   // to be present on disk -- finalize uses the latest pending grid per side,
   // and missing-side pending means the saved file's side stays intact only if
   // we re-load it server-side first, which is out of scope here.
-  // Instrument scale. um_per_px is what lens calibration produces and what the
-  // core writes back; m (px/mm) is the same number inverted, kept as a fallback
-  // for older files. Re-read after a successful run so the preview immediately
-  // reflects the calibration the operator just made.
-  const loadInstMmpp = useCallback(() => {
-    props.ACT_WS_SEND_BPG(props.CORE_ID, "LD", 0, { filename: "data/lens_calib.json" },
-      undefined, {
-        resolve: (pkts) => {
-          const fl = pkts.find(p => p.type === "FL");
-          const d = fl && fl.data;
-          if (!d) return;
-          const mmpp = Number.isFinite(+d.um_per_px) && +d.um_per_px > 0 ? +d.um_per_px / 1000
-                     : (Number.isFinite(+d.m) && +d.m > 0 ? 1 / +d.m : undefined);
-          if (mmpp !== undefined) setInstMmpp(mmpp);
-        },
-        reject: () => {},
-      });
-  }, []);
-  useEffect(() => { loadInstMmpp(); }, []);
   useEffect(() => {
     props.ACT_WS_SEND_BPG(props.CORE_ID, "LD", 0, { filename: "data/field_calib.json" },
       undefined, {
@@ -353,7 +327,7 @@ function CalibrationUI(props) {
     const name = `chess_${ts}.png`;
     const filename = `${CALIB_DIR}/${name}`;
     // Optimistic UI: show thumb immediately, drop on save failure.
-    const entry = { ts: name, path: filename, thumb, persisted: false };
+    const entry = { ts: name, path: filename, thumb, persisted: false, session: true };
     setChessShots(s => [...s, entry]);
     props.ACT_WS_SEND_BPG(props.CORE_ID, "SV", 0,
       { filename, make_dir: true, type: "__LAST_DATA_VIEW_CACHE_IMG__" }, undefined, {
@@ -457,47 +431,6 @@ function CalibrationUI(props) {
         { target: "field_calib_clear_pending", which });
     }
   };
-  const FieldThumbStrip = ({ shots, which }) => (
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-      {shots.map(s => (
-        <div key={s.ts} style={{ position:'relative', border: s.pending ? '1px dashed #888' : '1px solid #444',
-            borderRadius:4, padding:2, minWidth:160 }}>
-          {s.thumb && <img src={s.thumb} style={{ display:'block', maxHeight:90, maxWidth:160 }}/>}
-          <div style={{ fontSize:10, color:'#bbb', padding:'2px 4px' }}>
-            {s.pending ? 'capturing…' :
-              s.error ? <span style={{color:'#ff7676'}}>✗ failed</span> :
-              s.stats ? `${s.stats.n_frames}f · μ${(+s.stats.cell_mean).toFixed(1)} · σ̃${(+s.stats.cell_std_median).toFixed(2)}` : ''}
-          </div>
-          <span onClick={() => removeFieldShot(which, s.ts)}
-            title="remove this capture (last-removed side falls back to saved disk grid)"
-            style={{ position:'absolute', top:-8, right:-8, width:18, height:18,
-              background:'#e53', color:'#fff', borderRadius:9, fontSize:12, lineHeight:'18px',
-              textAlign:'center', cursor:'pointer', userSelect:'none' }}>×</span>
-        </div>
-      ))}
-    </div>
-  );
-  const ThumbStrip = ({ shots, which }) => (
-    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
-      {shots.map(s => (
-        <div key={s.ts} style={{ position: 'relative', border: '1px solid #444', borderRadius: 4 }}>
-          {s.thumb
-            ? <img src={s.thumb} style={{ display: 'block', maxHeight: 90, maxWidth: 160 }}/>
-            : <div style={{ width: 140, height: 80, background:'#222', color:'#aaa',
-                  display:'flex', alignItems:'center', justifyContent:'center',
-                  fontSize:10, padding:4, textAlign:'center', wordBreak:'break-all' }}>
-                {typeof s.ts === 'string' ? s.ts : 'saved'}
-              </div>}
-          <span onClick={() => removeShot(which, s.ts)}
-            title="delete"
-            style={{ position:'absolute', top:-8, right:-8, width:18, height:18,
-              background:'#e53', color:'#fff', borderRadius:9, fontSize:12, lineHeight:'18px',
-              textAlign:'center', cursor:'pointer', userSelect:'none',
-              boxShadow:'0 1px 3px rgba(0,0,0,0.4)' }}>×</span>
-        </div>
-      ))}
-    </div>
-  );
   const CALIB_STREAM_PGID = 10105;
   const stopStream = () => {
     props.ACT_WS_SEND_BPG(props.CORE_ID, "CI", 0,
@@ -519,51 +452,12 @@ function CalibrationUI(props) {
       IMG_ignore_calib: true,
     });
   };
-  const runCalib = () => {
-    setCalibrating(true);
-    setCalibStatus('running');
-    setCalibMsg('Running lens calibration…');
-    stopStream();
-    props.ACT_WS_SEND_BPG(props.CORE_ID, "RC", 0, {
-      target: "lens_calibrate",
-      dir: CALIB_DIR,
-      square_mm: squareMm,
-      lens_model: lensModel,
-      out: `data/lens_calib.json`,
-    }, undefined, {
-      resolve: (pkts) => {
-        const ss = pkts.find(p => p.type === "SS");
-        const ok = ss && ss.data && ss.data.ACK === true;
-        const rp = pkts.find(p => p.type === "RP");
-        const rep = rp && rp.data;
-        setCalibReport(rep || null);
-        setCalibStatus(ok ? 'ok' : 'fail');
-        if (ok && rep && rep.calib) {
-          const c = rep.calib;
-          setCalibMsg(
-            `Calibration OK — RMS=${(+c.rms_px).toFixed(4)} px, ` +
-            `m=${(+c.m).toFixed(4)} px/mm, um/px=${(+c.um_per_px).toFixed(3)}, ` +
-            `${rep.image_count} image(s). Saved to ${rep.out_path}`);
-        } else {
-          setCalibMsg(ok ? 'Calibration complete. (no report payload)' :
-            'Calibration failed. Check core log.');
-        }
-        if (ok) loadInstMmpp();   // the run just rewrote lens_calib.json
-        startStream();
-        setTimeout(() => setCalibrating(false), ok ? 4000 : 3500);
-      },
-      reject: (e) => {
-        setCalibStatus('fail');
-        setCalibMsg('Calibration RPC error: ' + (e && e.message ? e.message : String(e)));
-        startStream();
-        setTimeout(() => setCalibrating(false), 2500);
-      },
-    });
-  };
+  const send = (tl, prop, obj, bin, cbs) => props.ACT_WS_SEND_BPG(props.CORE_ID, tl, prop, obj, bin, cbs);
 
   return (
-    <div className="s width12 height12 overlayCon" style={{ padding: 12, overflowY: 'auto', overflowX: 'hidden', boxSizing: 'border-box' }}>
-      <div ref={previewBoxRef} style={{ height: '60vh', position: 'relative', flexShrink: 0 }}
+    <div className="s width12 height12 overlayCon" style={{ boxSizing: 'border-box', overflow: 'hidden' }}>
+     <div style={{ position: 'absolute', inset: 0, display: 'flex', flexDirection: tall ? 'column' : 'row-reverse' }}>
+      <div ref={previewBoxRef} style={{ flex: tall ? '0 0 42%' : '1 1 0', minWidth: 0, position: 'relative' }}
         onMouseMove={onPreviewHover} onMouseLeave={onPreviewLeave}>
         <PreviewCanvas_rdx addClass="s width12 height12"
           mmpp={instMmpp} onCanvasInit={onCanvasInit}/>
@@ -580,170 +474,58 @@ function CalibrationUI(props) {
           </div>
         )}
       </div>
-      {/* Shared with the main menu's Camera modal -- component/CameraParamPanel.jsx.
-          It owns the file read/write, the debounced live push and the
-          setup_failed readout; this page just places it. */}
-      <CameraParamPanel style={{ marginTop: 12 }} title="Camera"
-        send={(tl, prop, obj, bin, cbs) =>
-          props.ACT_WS_SEND_BPG(props.CORE_ID, tl, prop, obj, bin, cbs)} />
-
-      <Tabs activeKey={tab} onChange={setTab} type="card" style={{ marginTop: 12 }}>
-        <Tabs.TabPane tab={`Chessboard (${chessShots.length})`} key="chessboard">
-          <Card size="small">
-            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
-              <label>square_mm:
-                <InputNumber value={squareMm} step={0.1} min={0.01}
-                  onChange={(v) => setSquareMm(v || 1)} style={{ marginLeft: 6 }} />
-              </label>
-              <label>lens_model:
-                <Select value={lensModel} onChange={setLensModel} style={{ width: 140, marginLeft: 6 }}>
-                  <Select.Option value="telecentric">telecentric</Select.Option>
-                  <Select.Option value="perspective">perspective</Select.Option>
-                </Select>
-              </label>
-              <Button type="primary" onClick={captureChess}>📷 Capture</Button>
-              <span>shots: {chessShots.length}</span>
-            </div>
-            <ThumbStrip shots={chessShots} which="chess"/>
-          </Card>
+      <div data-testid="calib-side" style={{ flex: tall ? '1 1 0' : '0 0 430px', minHeight: 0, minWidth: 0, overflowY: 'auto', background: '#eef0f2', color: '#1d2329', textAlign: 'left', padding: '0 0 24px' }}>
+      <Tabs activeKey={tab} onChange={setTab} tabBarStyle={{ margin: 0, padding: '0 14px', background: '#fff' }}>
+        <Tabs.TabPane tab="尺寸校正" key="chessboard">
+          <LensCalibPanel send={send} dir={CALIB_DIR} shots={chessShots} onCapture={captureChess}
+            onRemove={(ts) => removeShot('chess', ts)} pauseStream={stopStream} resumeStream={startStream} onScale={setInstMmpp} />
         </Tabs.TabPane>
 
-        <Tabs.TabPane tab={`Bright field (${brightShots.length})`} key="bright">
-          <Card size="small">
-            <div style={{ display:'flex', gap:12, alignItems:'center', flexWrap:'wrap' }}>
-              <label>rows:
-                <InputNumber value={gridRows} min={2} max={128}
-                  onChange={(v) => setGridRows(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <label>cols:
-                <InputNumber value={gridCols} min={2} max={128}
-                  onChange={(v) => setGridCols(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <label>frames:
-                <InputNumber value={brightAvgN} min={1} max={512}
-                  onChange={(v) => setBrightAvgN(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <Button type="primary" loading={fieldBusy} disabled={fieldBusy}
-                onClick={() => captureField('bright')}>📷 Capture Bright</Button>
-              <span style={{ color:'#888', fontSize:11 }}>
-                turn backlight ON · last capture wins on calibrate
-              </span>
+        <Tabs.TabPane tab="亮度校正" key="field">
+          <div style={{ fontSize: 15 }}>
+            {[['bright', '亮場', '背光打開,畫面裡不要放東西。', brightShots, brightAvgN, setBrightAvgN, brightStats, savedField && savedField.hasBright],
+              ['dark', '暗場', '背光關掉,或蓋住鏡頭。', darkShots, darkAvgN, setDarkAvgN, darkStats, savedField && savedField.hasDark]]
+              .map(([which, name, how, shots, n, setN, stats, saved], k) => (
+              <div key={which} style={{ ...CARD, display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ fontSize: 17, fontWeight: 700 }}>{k + 1}. 拍{name}</div>
+                <div style={{ color: DIM }}>{how}{!stats && saved ? ' 之前拍過,沒有重拍就沿用。' : ' 多拍幾次時用最後一次。'}</div>
+                <Btn primary disabled={fieldBusy} onClick={() => captureField(which)}>{fieldBusy ? '處理中…' : `拍${name}`}</Btn>
+                <ShotStrip onRemove={(ts) => removeFieldShot(which, ts)} shots={shots.map((s) => ({ ...s,
+                  note: s.pending ? '拍攝中…' : s.error ? '失敗' : s.stats ? `亮度 ${(+s.stats.cell_mean).toFixed(0)}` : '以前的', color: s.error ? LEVEL.bad[0] : undefined }))} />
+                <Fold title="進階" sum={`平均 ${n} 張`}>
+                  <Num label="平均張數" value={n} min={1} max={512} int onCommit={setN} />
+                </Fold>
+              </div>))}
+            <div style={{ ...CARD, display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ fontSize: 17, fontWeight: 700 }}>3. 計算並套用</div>
+              <Fold title="進階" sum={`${gridRows}×${gridCols} 格`}>
+                <Num label="列數" value={gridRows} min={2} max={128} int onCommit={setGridRows} />
+                <Num label="行數" value={gridCols} min={2} max={128} int onCommit={setGridCols} />
+                <Num label="暗角比例" value={vignetteFrac} min={0.05} max={0.95} by={0.05} onCommit={setVignetteFrac} />
+              </Fold>
+              <Btn primary onClick={finalizeField} disabled={fieldBusy ||
+                !((brightStats || (savedField && savedField.hasBright)) && (darkStats || (savedField && savedField.hasDark)))}>
+                {fieldBusy ? '處理中…' : '計算並套用'}</Btn>
+              {fieldReport && fieldReport.error && <div style={{ color: LEVEL.bad[0] }}>計算失敗,請重拍亮場和暗場再試。</div>}
+              {fieldReport && !fieldReport.error && fieldReport.calib && fieldReport.calib.stats && (
+                <div style={{ lineHeight: 1.8 }}>
+                  <b style={{ color: LEVEL.ok[0] }}>✓ 已經套用</b>
+                  <div>均勻度 {(+fieldReport.calib.stats.uniformity_pct).toFixed(1)}%</div>
+                  <div>排除的髒點 {fieldReport.calib.stats.bright_rejected_cells} 格、暗角 {fieldReport.calib.stats.bright_vignette_cells} 格、過亮的暗場 {fieldReport.calib.stats.hot_cells} 格</div>
+                </div>)}
             </div>
-            <FieldThumbStrip shots={brightShots} which="bright"/>
-          </Card>
-        </Tabs.TabPane>
-
-        <Tabs.TabPane tab={`Dark field (${darkShots.length})`} key="dark">
-          <Card size="small">
-            <div style={{ display:'flex', gap:12, alignItems:'center', flexWrap:'wrap' }}>
-              <label>rows:
-                <InputNumber value={gridRows} min={2} max={128}
-                  onChange={(v) => setGridRows(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <label>cols:
-                <InputNumber value={gridCols} min={2} max={128}
-                  onChange={(v) => setGridCols(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <label>frames:
-                <InputNumber value={darkAvgN} min={1} max={512}
-                  onChange={(v) => setDarkAvgN(v || 16)} style={{ marginLeft:6, width:80 }}/>
-              </label>
-              <Button type="primary" loading={fieldBusy} disabled={fieldBusy}
-                onClick={() => captureField('dark')}>📷 Capture Dark</Button>
-              <span style={{ color:'#888', fontSize:11 }}>
-                turn backlight OFF / cover lens · last capture wins on calibrate
-              </span>
-            </div>
-            <FieldThumbStrip shots={darkShots} which="dark"/>
-          </Card>
-        </Tabs.TabPane>
-
-      </Tabs>
-
-      <div style={{ marginTop: 16, display:'flex', gap:12, alignItems:'center', flexWrap:'wrap' }}>
-        <Button type="primary" size="large" onClick={runCalib}
-          loading={calibrating}
-          disabled={chessShots.length < 3 || calibrating}>
-          Run Lens Calibration
-        </Button>
-        <Button type="primary" size="large" onClick={finalizeField}
-          loading={fieldBusy}
-          disabled={fieldBusy ||
-            !( (brightStats || (savedField && savedField.hasBright)) &&
-               (darkStats   || (savedField && savedField.hasDark)) )}>
-          Run Field Calibration
-        </Button>
-        {savedField && (savedField.hasBright || savedField.hasDark) &&
-         !brightStats && !darkStats && (
-          <span style={{ color:'#888', fontSize:11 }}>
-            using prior {savedField.hasBright ? 'bright' : ''}
-            {savedField.hasBright && savedField.hasDark ? '+' : ''}
-            {savedField.hasDark ? 'dark' : ''} from disk
-          </span>
-        )}
-        <label style={{ marginLeft:8, color:'#aaa', fontSize:12 }}>
-          vignette frac:
-          <InputNumber value={vignetteFrac} min={0.05} max={0.95} step={0.05}
-            onChange={(v) => setVignetteFrac(v || 0.5)} style={{ marginLeft:6, width:80 }}/>
-        </label>
-      </div>
-      {fieldReport && !fieldReport.error && fieldReport.calib && fieldReport.calib.stats && (
-        <Card size="small" style={{ marginTop:10 }} title="Field calibration result">
-          <table style={{ fontSize:12, color:'#ddd', lineHeight:1.6 }}>
-            <tbody>
-              <tr><td style={{paddingRight:16}}>uniformity</td><td>{(+fieldReport.calib.stats.uniformity_pct).toFixed(1)} %</td></tr>
-              <tr><td>dynamic range</td><td>{(+fieldReport.calib.stats.dynamic_range).toFixed(1)}</td></tr>
-              <tr><td>vignette cells</td><td>{fieldReport.calib.stats.bright_vignette_cells}</td></tr>
-              <tr><td>scratch/dust cleaned</td><td>{fieldReport.calib.stats.bright_rejected_cells}</td></tr>
-              <tr><td>hot dark cells</td><td>{fieldReport.calib.stats.hot_cells}</td></tr>
-              <tr><td>saved to</td><td style={{fontSize:11}}>{fieldReport.out_path}</td></tr>
-            </tbody>
-          </table>
-        </Card>
-      )}
-      {fieldReport && fieldReport.error && (
-        <div style={{ marginTop:8, color:'#ff7676' }}>✗ field calibration failed — check core log</div>
-      )}
-      {calibrating && (
-        <div style={{ position:'fixed', inset:0, background:'rgba(0,0,0,0.55)',
-          display:'flex', alignItems:'center', justifyContent:'center', zIndex:9999 }}>
-          <div style={{ background:'#1b1b1b', color:'#eee', padding:'24px 32px',
-            borderRadius:8, minWidth:320, textAlign:'center',
-            boxShadow:'0 4px 20px rgba(0,0,0,0.6)' }}>
-            {calibStatus === 'running' && (
-              <>
-                <Spin size="large" />
-                <div style={{ marginTop:16, fontSize:14 }}>{calibMsg}</div>
-                <div style={{ marginTop:6, fontSize:11, color:'#888' }}>
-                  Camera stream paused — {chessShots.length} image(s)
-                </div>
-              </>
-            )}
-            {calibStatus === 'ok' && (
-              <div style={{ color:'#6cf28a', fontSize:13, textAlign:'left' }}>
-                <div style={{ fontSize:15, marginBottom:8 }}>✓ Calibration complete</div>
-                {calibReport && calibReport.calib && (
-                  <table style={{ fontSize:12, color:'#ddd', lineHeight:1.6 }}>
-                    <tbody>
-                      <tr><td style={{paddingRight:12}}>model</td><td>{calibReport.calib.lens_model}</td></tr>
-                      <tr><td>RMS error</td><td>{(+calibReport.calib.rms_px).toFixed(4)} px</td></tr>
-                      <tr><td>magnification</td><td>{(+calibReport.calib.m).toFixed(4)} px/mm</td></tr>
-                      <tr><td>scale</td><td>{(+calibReport.calib.um_per_px).toFixed(3)} µm/px</td></tr>
-                      <tr><td>principal pt</td><td>({(+calibReport.calib.u0).toFixed(1)}, {(+calibReport.calib.v0).toFixed(1)})</td></tr>
-                      <tr><td>images used</td><td>{calibReport.image_count}</td></tr>
-                      <tr><td>saved to</td><td style={{fontSize:11}}>{calibReport.out_path}</td></tr>
-                    </tbody>
-                  </table>
-                )}
-                <div style={{ marginTop:10, fontSize:11, color:'#888' }}>{calibMsg}</div>
-              </div>
-            )}
-            {calibStatus === 'fail' && (
-              <div style={{ color:'#ff7676', fontSize:14 }}>✗ {calibMsg}</div>
-            )}
           </div>
-        </div>
-      )}
+        </Tabs.TabPane>
+
+        <Tabs.TabPane tab="相機" key="camera">
+          {/* Shared with the main menu's Camera modal; it owns the file and the live push. */}
+          <div style={{ padding: 12 }}>
+            <CameraParamPanel title="相機參數" send={send} />
+          </div>
+        </Tabs.TabPane>
+      </Tabs>
+      </div>
+     </div>
     </div>
   );
 }

@@ -196,10 +196,11 @@ LensCalibResult lens_calib_from_json(const char *json)
 
 LensCalibResult lens_calib_run_from_images(const std::vector<std::string> &imagePaths,
                                            double square_mm, LensModel model,
-                                           const char *saveJsonPath)
+                                           const char *saveJsonPath,
+                                           std::vector<int> *corners)
 {
   std::vector<TelecentricViewData> views; int W = 0, H = 0;
-  chessboard_extract_views(imagePaths, square_mm, views, W, H);
+  chessboard_extract_views(imagePaths, square_mm, views, W, H, corners);
   LensCalibResult r = lens_calibrate(model, views, W, H);
   if (r.ok && saveJsonPath)
   {

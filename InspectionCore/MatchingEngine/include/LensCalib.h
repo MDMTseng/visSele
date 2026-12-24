@@ -57,8 +57,10 @@ LensCalibResult lens_calib_from_json(const char *json);
 
 // End-to-end runner: detect+grid the images, calibrate with `model`, and
 // optionally write the result JSON to saveJsonPath. Returns the result.
+// `corners`: see chessboard_extract_views.
 LensCalibResult lens_calib_run_from_images(const std::vector<std::string> &imagePaths,
                                            double square_mm, LensModel model,
-                                           const char *saveJsonPath = 0);
+                                           const char *saveJsonPath = 0,
+                                           std::vector<int> *corners = nullptr);
 
 #endif

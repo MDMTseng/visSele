@@ -20,8 +20,11 @@ bool chessboard_detect_and_grid(const std::string &imagePath, double square_mm,
                                 TelecentricViewData &out, int *imgW = 0, int *imgH = 0);
 
 // Batch: detect+grid each path; collect usable views. imgW/imgH = last image size.
-// Returns the number of usable views.
+// Returns the number of usable views. `corners`, when given, gets one entry per
+// path: how many corners were used, 0 = no chessboard found in that picture,
+// -1 = another size than the first usable picture (not taken with this setup).
 int chessboard_extract_views(const std::vector<std::string> &imagePaths, double square_mm,
-                             std::vector<TelecentricViewData> &outViews, int &imgW, int &imgH);
+                             std::vector<TelecentricViewData> &outViews, int &imgW, int &imgH,
+                             std::vector<int> *corners = nullptr);
 
 #endif

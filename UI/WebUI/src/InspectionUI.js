@@ -193,6 +193,22 @@ function LocateNoteBanner() {
   </div>;
 }
 
+// Without a calibration the core still measures, with whatever scale the recipe
+// carries, and the numbers look normal. Undefined = not asked yet: stay quiet.
+function NoScaleBanner() {
+  const file = useSelector((s) => s.UIData.FILE_lens_calib);
+  const mmpp = useSelector((s) => s.UIData.instrument_mmpp);
+  if (file === undefined || mmpp > 0) return null;
+  return <div data-testid="no-scale" style={{
+      background: '#a8071a', color: '#fff', padding: '4px 10px',
+      fontSize: 13, fontWeight: 600, display: 'flex', gap: 10, alignItems: 'center' }}>
+    <span>⚠ 這台還沒有校正</span>
+    <span style={{ fontWeight: 400, fontSize: 12, opacity: 0.9 }}>
+      量出來的尺寸不能相信。請到主畫面的「相機校正」完成校正。
+    </span>
+  </div>;
+}
+
 // insert_skip: upload 1 report out of every N. Defaults to 1 (upload all), NOT
 // 0 -- `total % 0` is NaN, NaN != 0, so a zero here skips every single report
 // and the machine uploads nothing while looking like it is working.
@@ -4876,6 +4892,7 @@ class APP_INSP_MODE extends React.Component {
 
       {/* ---- what is the machine doing ----------------------------------- */}
       <div style={TBGap}>
+        <NoScaleBanner />
         <LocateNoteBanner />
         <InspectionReportInsert2DB
           LANG_DICT={this.props.DICT}

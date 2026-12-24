@@ -424,7 +424,7 @@ add_library(MatchingEngine STATIC
   # OpenCV-based sources are now unconditional (acv -> cv migration step 1).
   # Link ONLY the modules we use; the full OpenCV_LIBS pulls opencv_dnn which
   # has a broken protobuf dep on Homebrew -> dyld abort.
-  MatchingEngine/ChessboardExtract.cpp MatchingEngine/LensCalib.cpp
+  MatchingEngine/ChessboardExtract.cpp MatchingEngine/LensCalib.cpp MatchingEngine/ScaleCheck.cpp
   MatchingEngine/FieldCalib.cpp
   MatchingEngine/LabelingCV.cpp MatchingEngine/BinarizeCV.cpp
   MatchingEngine/CvBridge.cpp MatchingEngine/SearchPointCV.cpp)
@@ -529,6 +529,10 @@ endif()
 # ===========================================================================
 add_executable(calib_chessboard tools/calib_chessboard.cpp)
 target_link_libraries(calib_chessboard PRIVATE MatchingEngine)
+
+# scale_check on drawn gauges of known size; run by hand.
+add_executable(scale_check_test EXCLUDE_FROM_ALL tools/scale_check_test.cpp)
+target_link_libraries(scale_check_test PRIVATE MatchingEngine)
 
 # jpeg_bench -- imencode timing micro-benchmark (BGR vs grayscale, ~5MP).
 add_executable(jpeg_bench tools/jpeg_bench.cpp)

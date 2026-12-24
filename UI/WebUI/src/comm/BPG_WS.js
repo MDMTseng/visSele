@@ -218,8 +218,12 @@ function urlConcat(base, add) {
                   {resolve: (data) => {
                     if (data && data[0] && data[0].type == "FL")
                       this.store.dispatch({ type: "FILE_lens_calib", data: data[0].data });
-                    else
+                    else {
+                      // null, not nothing: "asked, and there is none" is what
+                      // lets the inspection screen say the machine is uncalibrated.
                       log.warn("[ld] lens_calib.json: no FL reply; instrument mmpp stays undefined");
+                      this.store.dispatch({ type: "FILE_lens_calib", data: null });
+                    }
                   },
                    reject: (e) => log.warn("[ld] lens_calib.json failed", e)});
 

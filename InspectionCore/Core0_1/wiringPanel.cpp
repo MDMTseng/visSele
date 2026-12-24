@@ -58,6 +58,7 @@
 #include "TestPerturb.h"   // II robustness sweep: deliberately degrade the image
 #include "CvBridge.h"
 #include "LensCalib.h"
+#include "ScaleCheck.h"
 #include "FieldCalib.h"
 #include "BackLightFieldCalib.h"
 #include <dirent.h>
@@ -7227,16 +7228,31 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
       }
       else if (strcmp(target, "lens_calibrate") == 0)
       {
-        // Collect chess_*.png from `dir`, run lens calibration, write JSON.
+        // Run lens calibration on chess_*.png in `dir`, write JSON.
+        //
+        // `files` (names inside `dir`) limits it to those pictures: the folder
+        // keeps every picture ever taken, and ones from before the lens was
+        // touched describe another machine.
+        // `dry_run`: compute and report only. Nothing is written and the running
+        // scale does not change, so the operator can compare before accepting.
         char *dir = JFetch_STRING(json, "dir");
         char *out = JFetch_STRING(json, "out");
         char *modelStr = JFetch_STRING(json, "lens_model");
         double *sq = JFetch_NUMBER(json, "square_mm");
-        if (!dir || !out || !modelStr || !sq) {
+        cJSON *filesJ = cJSON_GetObjectItem(json, "files");
+        const bool dryRun = cJSON_IsTrue(cJSON_GetObjectItem(json, "dry_run"));
+        if (!dir || (!out && !dryRun) || !modelStr || !sq || !(*sq > 0)) {
           LOGE("lens_calibrate: missing dir/out/lens_model/square_mm");
         } else {
           std::vector<std::string> imgs;
-          DIR *d = opendir(dir);
+          DIR *d = cJSON_IsArray(filesJ) ? NULL : opendir(dir);
+          if (cJSON_IsArray(filesJ)) {
+            for (int i = 0; i < cJSON_GetArraySize(filesJ); i++) {
+              cJSON *f = cJSON_GetArrayItem(filesJ, i);
+              if (!cJSON_IsString(f) || strpbrk(f->valuestring, "/\\:")) continue;
+              imgs.push_back(std::string(dir) + "/" + f->valuestring);
+            }
+          }
           if (d) {
             struct dirent *de;
             while ((de = readdir(d))) {
@@ -7256,9 +7272,12 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
             LOGE("lens_calibrate: no chess_*.png in %s", dir);
           } else {
             LensModel model = lens_model_from_string(modelStr);
-            LensCalibResult r = lens_calib_run_from_images(imgs, *sq, model, out);
+            std::vector<int> corners;
+            LensCalibResult r = lens_calib_run_from_images(imgs, *sq, model,
+                                                           dryRun ? NULL : out, &corners);
             LOGI("lens_calibrate: ok=%d RMS=%.4f px, m=%.4f px/mm, u0=%.2f v0=%.2f -> %s",
-                 r.ok ? 1 : 0, r.overall_rms_px, r.tele.m, r.tele.u0, r.tele.v0, out);
+                 r.ok ? 1 : 0, r.overall_rms_px, r.tele.m, r.tele.u0, r.tele.v0,
+                 dryRun ? "(dry run)" : out);
             // r.ok from the LM fit means "converged", not "sane" -- corner
             // mis-detections can converge to m<=0/NaN, and lens_calib_from_json
             // (the load-side guard) would then refuse the very file we just
@@ -7266,7 +7285,13 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
             // stays active, and the next restart comes up with none at all.
             // Loading the freshly written file back through that guard IS the
             // produce-side validation; ACK only what actually took effect.
-            bool _calibLoaded = r.ok && load_lens_calib(out);
+            if (dryRun && r.ok) {
+              // The same guard, without installing anything.
+              char *chk = lens_calib_to_json(r);
+              r.ok = chk && lens_calib_from_json(chk).ok;
+              free(chk);
+            }
+            bool _calibLoaded = r.ok && (dryRun || load_lens_calib(out));
             if (r.ok && !_calibLoaded)
             {
               LOGE("lens_calibrate: fit converged but FAILED validation on "
@@ -7278,19 +7303,72 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
             // Emit result JSON as RP so UI can display stats without re-fetching.
             char *jstr = lens_calib_to_json(r);
             if (jstr) {
-              // Augment with image count.
-              char wrap[2048];
-              snprintf(wrap, sizeof(wrap),
-                "{\"report_type\":\"lens_calib\",\"image_count\":%zu,"
-                "\"out_path\":\"%s\",\"calib\":%s}",
-                imgs.size(), out, jstr);
-              BPG_protocol_data rp = GenStrBPGData("RP", wrap);
+              cJSON *rep = cJSON_CreateObject();
+              cJSON_AddStringToObject(rep, "report_type", "lens_calib");
+              cJSON_AddNumberToObject(rep, "image_count", (double)imgs.size());
+              cJSON_AddStringToObject(rep, "out_path", dryRun ? "" : out);
+              cJSON_AddBoolToObject(rep, "dry_run", dryRun);
+              cJSON *per = cJSON_AddArrayToObject(rep, "images");
+              for (size_t i = 0; i < imgs.size() && i < corners.size(); i++) {
+                cJSON *one = cJSON_CreateObject();
+                cJSON_AddStringToObject(one, "name", imgs[i].c_str() + imgs[i].find_last_of('/') + 1);
+                cJSON_AddNumberToObject(one, "corners", corners[i]);
+                cJSON_AddItemToArray(per, one);
+              }
+              cJSON_AddItemToObject(rep, "calib", cJSON_Parse(jstr));
+              free(jstr);
+              char *txt = cJSON_PrintUnformatted(rep);
+              cJSON_Delete(rep);
+              BPG_protocol_data rp = GenStrBPGData("RP", txt);
               rp.pgID = dat->pgID;
               fromUpperLayer(rp, peer);
-              free(jstr);
+              free(txt);
             }
           }
         }
+      }
+      else if (strcmp(target, "scale_check") == 0)
+      {
+        // Measure the gauge in the frame on the screen with the scale in use.
+        // Payload: { shape:"circle"|"width" }. Needs a full-sensor frame.
+        char *shape = JFetch_STRING(json, "shape");
+        cv::Mat frame;
+        {
+          std::lock_guard<std::mutex> _dvc_guard(lastDatViewCache_lock);
+          if (lastDatViewCache != NULL) frame = lastDatViewCache->img.clone();
+        }
+        LensCalibResult cal;
+        {
+          std::lock_guard<std::mutex> _cal_guard(matchingEnglock);
+          cal = g_lens_calib;
+        }
+        ScaleCheckResult s;
+        try {
+          s = scale_check(frame, cal, shape && strcmp(shape, "width") == 0
+                                      ? GaugeShape::WIDTH : GaugeShape::CIRCLE);
+        } catch (const cv::Exception &e) {
+          LOGE("scale_check: %s", e.what());
+          s.ok = false; s.why = "error";
+        }
+        LOGI("scale_check: ok=%d %s size=%.5f mm spread=%.5f points=%d", s.ok,
+             s.why.c_str(), s.size_mm, s.spread_mm, s.points);
+        cJSON *rep = cJSON_CreateObject();
+        cJSON_AddStringToObject(rep, "report_type", "scale_check");
+        cJSON_AddBoolToObject(rep, "ok", s.ok);
+        cJSON_AddStringToObject(rep, "why", s.why.c_str());
+        cJSON_AddNumberToObject(rep, "size_mm", s.size_mm);
+        cJSON_AddNumberToObject(rep, "spread_mm", s.spread_mm);
+        cJSON_AddNumberToObject(rep, "tilt_deg", s.tilt_deg);
+        cJSON_AddNumberToObject(rep, "cx_px", s.cx_px);
+        cJSON_AddNumberToObject(rep, "cy_px", s.cy_px);
+        cJSON_AddNumberToObject(rep, "points", s.points);
+        char *txt = cJSON_PrintUnformatted(rep);
+        cJSON_Delete(rep);
+        BPG_protocol_data rp = GenStrBPGData("RP", txt);
+        rp.pgID = dat->pgID;
+        fromUpperLayer(rp, peer);
+        free(txt);
+        session_ACK = s.ok;
       }
       else if (strcmp(target, "field_calib_capture") == 0)
       {

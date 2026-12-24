@@ -139,13 +139,18 @@ bool chessboard_detect_and_grid(const std::string &imagePath, double square_mm,
 }
 
 int chessboard_extract_views(const std::vector<std::string> &imagePaths, double square_mm,
-                             std::vector<TelecentricViewData> &outViews, int &imgW, int &imgH)
+                             std::vector<TelecentricViewData> &outViews, int &imgW, int &imgH,
+                             std::vector<int> *corners)
 {
   outViews.clear(); imgW = imgH = 0;
+  if (corners) corners->clear();
   for (auto &p : imagePaths)
   {
     TelecentricViewData d; int w = 0, h = 0;
-    if (chessboard_detect_and_grid(p, square_mm, d, &w, &h)) { outViews.push_back(d); imgW = w; imgH = h; }
+    int used = chessboard_detect_and_grid(p, square_mm, d, &w, &h) ? d.n : 0;
+    if (used > 0 && imgW > 0 && (w != imgW || h != imgH)) used = -1;
+    if (used > 0) { outViews.push_back(d); imgW = w; imgH = h; }
+    if (corners) corners->push_back(used);
   }
   return (int)outViews.size();
 }
