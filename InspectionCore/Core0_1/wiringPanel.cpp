@@ -7400,20 +7400,22 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
               std::nth_element(v.begin(), v.begin() + v.size()/2, v.end());
               medStd = v[v.size()/2];
             }
-            char buf[8192];
+            // The grids do not fit any fixed size: 16x16 already cut the reply
+            // off mid-number, and the page got a string it could not parse.
+            char head[512];
             char *gj = field_calib_to_json({ true, g_pending_img_w, g_pending_img_h,
                                              g_pending_bright, g_pending_dark });
-            snprintf(buf, sizeof(buf),
+            snprintf(head, sizeof(head),
               "{\"report_type\":\"field_calib_capture\",\"which\":\"%s\","
               "\"rows\":%d,\"cols\":%d,\"n_frames\":%d,"
               "\"image_size\":[%d,%d],"
               "\"cell_mean\":%.4f,\"cell_min\":%.4f,\"cell_max\":%.4f,"
-              "\"cell_std_median\":%.4f,\"current\":%s}",
+              "\"cell_std_median\":%.4f,\"current\":",
               which, g.rows, g.cols, g.n_frames,
-              g_pending_img_w, g_pending_img_h, m, lo, hi, medStd,
-              gj ? gj : "null");
+              g_pending_img_w, g_pending_img_h, m, lo, hi, medStd);
+            std::string buf = std::string(head) + (gj ? gj : "null") + "}";
             if (gj) free(gj);
-            BPG_protocol_data rp = GenStrBPGData("RP", buf);
+            BPG_protocol_data rp = GenStrBPGData("RP", (char *)buf.c_str());
             rp.pgID = dat->pgID;
             fromUpperLayer(rp, peer);
           }
@@ -7502,11 +7504,9 @@ int m_BPG_Protocol_Interface::toUpperLayer_dispatch(BPG_protocol_data bpgdat, vo
             char *rep = field_calib_to_json(fr);
             if (rep) {
               // Wrap so UI can branch on report_type like lens calib does.
-              char wrap[16384];
-              snprintf(wrap, sizeof(wrap),
-                "{\"report_type\":\"field_calib\",\"out_path\":\"%s\",\"calib\":%s}",
-                path, rep);
-              BPG_protocol_data rp = GenStrBPGData("RP", wrap);
+              std::string wrap = std::string("{\"report_type\":\"field_calib\",\"out_path\":\"") +
+                path + "\",\"calib\":" + rep + "}";
+              BPG_protocol_data rp = GenStrBPGData("RP", (char *)wrap.c_str());
               rp.pgID = dat->pgID;
               fromUpperLayer(rp, peer);
               free(rep);
